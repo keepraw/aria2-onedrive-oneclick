@@ -5,6 +5,7 @@ source ./lib.sh
 
 [[ $# == 0 ]] || fail "下线不会删除数据，请运行 bash uninstall.sh，不带参数。"
 require_project
+lock_project
 require_caddy
 check_compose
 update_site remove

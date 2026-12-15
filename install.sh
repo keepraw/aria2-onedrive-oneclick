@@ -11,14 +11,17 @@ source ./lib.sh
 if [[ $PWD == "$base" && -e $legacy ]]; then
   fail "发现旧目录。请按 DEPLOY.md 迁移，已有新目录数据时用 upgrade.sh。"
 fi
-[[ -f .env && ! -L .env ]] || fail "请先从 .env.example 创建 .env。"
+lock_project
+[[ ! -e $config/aria2.conf && ! -e $config/aria2.session ]] ||
+  fail "已有 Aria2 状态，请用 upgrade.sh，避免重新初始化。"
 if [[ $# == 0 ]]; then
   require_project
   require_caddy
-  read_domain
 fi
-[[ ! -e $config/aria2.conf && ! -e $config/aria2.session ]] ||
-  fail "已有 Aria2 状态，请用 upgrade.sh，避免重新初始化。"
+if [[ ! -e .env && ! -L .env ]]; then install -m 600 .env.example .env; fi
+[[ -f .env && ! -L .env ]] || fail "请检查项目 .env 文件。"
+chmod 600 .env
+if [[ $# == 0 ]]; then read_webui "$@"; fi
 
 # 只填首次安装的空值。密钥不经过命令行参数或终端。
 if grep -qx 'ARIA2_RPC_SECRET=' .env; then
@@ -83,4 +86,4 @@ RCLONE_RETRIES_SLEEP=10s
 EOF
 fi
 chmod 600 "$config/script.conf" "$config/rclone.env"
-if [[ $# == 0 ]]; then exec bash ./upgrade.sh; fi
+if [[ $# == 0 ]]; then start_project "$@"; fi

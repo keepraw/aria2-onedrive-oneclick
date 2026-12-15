@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
 # 供同目录下的管理脚本使用。
+set +x +a
 umask 077
-unset ARIA2_RPC_SECRET DOMAIN TZ COMPOSE_FILE COMPOSE_PROJECT_NAME
+unset ARIA2_RPC_SECRET DOMAIN WEBUI_PASSWORD WEBUI_PASSWORD_HASH TZ COMPOSE_FILE COMPOSE_PROJECT_NAME
 base=/opt/aria2-onedrive-oneclick
 # Used by install.sh and migrate.sh, which source this file.
 # shellcheck disable=SC2034
 legacy=/opt/aria2-onedrive
 caddy_dir=/etc/caddy
+caddy_group=caddy
 config=data/config
 
 fail() {
   echo "$*" >&2
   exit 1
+}
+
+lock_project() {
+  exec 9<.
+  flock -n 9 || fail "此目录已有管理脚本正在运行。"
 }
 
 require_project() {
@@ -29,13 +36,52 @@ require_caddy() {
     fail "请核对 $main，只应包含 import sites/*.caddy。"
 }
 
-read_domain() {
+read_webui() {
   local LC_ALL=C
   local label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
-  [[ $(grep -c '^DOMAIN=' .env) == 1 ]] || fail ".env 需要且只能有一行 DOMAIN=。"
+  # The dollar signs are literal separators in bcrypt hashes.
+  # shellcheck disable=SC2016
+  local bcrypt='^\$2[aby]\$(0[4-9]|[12][0-9]|3[01])\$[./a-zA-Z0-9]{53}$'
+  local key stored lines
+  command -v jq >/dev/null || fail "请先安装 jq。"
+  for key in DOMAIN WEBUI_PASSWORD_HASH; do
+    lines=$(grep -Ec "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" .env || :)
+    [[ $lines == 0 || ( $lines == 1 && $(grep -c "^$key=" .env) == 1 ) ]] ||
+      fail "请检查 .env 中的 $key，只能有一行，等号前不加空格。"
+  done
+  save_webui=0
   domain=$(sed -n 's/^DOMAIN=//p' .env)
+  if [[ -z $domain ]]; then
+    IFS= read -r -p "请输入公网完整域名（如 dl.example.com）：" domain </dev/tty 2>/dev/tty ||
+      fail "无法读取终端。无人值守安装请预先填写 .env 的 DOMAIN 和 WEBUI_PASSWORD_HASH。"
+    save_webui=1
+  fi
   [[ ${#domain} -le 253 && $domain =~ ^($label\.)+[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] ||
     fail "请在 .env 中填写一行 DOMAIN=完整域名，不加引号、协议、端口或路径。"
+  domain=${domain,,}
+  stored=$(sed -n 's/^WEBUI_PASSWORD_HASH=//p' .env)
+  if [[ -z $stored || ${1:-} == --reset-password ]]; then
+    prompt_password
+    save_webui=1
+  else
+    [[ $stored == \'*\' ]] || fail "WEBUI_PASSWORD_HASH 必须是单引号包裹的 bcrypt 哈希。"
+    webui_hash=${stored:1:-1}
+  fi
+  [[ $webui_hash =~ $bcrypt ]] || fail "WebUI 哈希无效，请运行 bash upgrade.sh --reset-password。"
+}
+
+prompt_password() {
+  local LC_ALL=C
+  local +x password confirmation
+  IFS= read -rs -p "请设置 WebUI 密码（用户 admin，12–72 字节）：" password </dev/tty 2>/dev/tty ||
+    fail "无法读取终端。无人值守安装请预先填写 .env 的 WEBUI_PASSWORD_HASH。"
+  printf '\n' >/dev/tty
+  IFS= read -rs -p "请再次输入 WebUI 密码：" confirmation </dev/tty 2>/dev/tty || fail "无法读取密码确认。"
+  printf '\n' >/dev/tty
+  [[ $password == "$confirmation" ]] || fail "两次密码不一致。"
+  [[ ${#password} -ge 12 && ${#password} -le 72 && $password == *[![:space:]]* && $password != *[[:cntrl:]]* ]] ||
+    fail "WebUI 密码需为 12–72 字节，不能全为空白或含控制字符。"
+  webui_hash=$(printf '%s\n' "$password" | caddy hash-password --algorithm bcrypt) || fail "生成密码哈希失败。"
 }
 
 check_compose() {
@@ -58,16 +104,133 @@ read_remote() {
     fail "请检查 script.conf 中的 drive-name。"
 }
 
+start_project() {
+  if [[ -z ${1:-} ]]; then
+    # 在线更新不能先换掉容器的密钥，否则站点回退后旧页面将无法连接。
+    local active
+    active=$(active_webui)
+    if [[ -n $active && -f $active/webui.json ]]; then
+      rpc_config | jq -er .secret | cmp -s - <(jq -er .secret "$active/webui.json") ||
+        fail "RPC 密钥与当前站点不一致。请核对 .env，轮换密钥请按 DEPLOY.md 先下线。"
+    fi
+    docker compose pull
+    docker compose up -d
+  fi
+  update_site install
+  echo "请打开 https://$domain/ ，使用 admin 和 WebUI 密码登录。AriaNg 会自动连接本站。"
+}
+
+active_webui() {
+  local site=$caddy_dir/sites/aria2-onedrive-oneclick.caddy dir
+  [[ -f $site && ! -L $site && ! -L data && ! -L data/webui ]] || return 0
+  for dir in "$base"/data/webui/site.????????; do
+    if [[ -d $dir && ! -L $dir ]] && grep -Fq "root $dir" "$site"; then
+      printf '%s\n' "$dir"
+      return
+    fi
+  done
+}
+
+rpc_config() {
+  # 按 Compose 的实际解析结果编码 JSON，密钥只走管道。
+  docker compose config --format json 2>/dev/null |
+    jq -ce --arg domain "$domain" '
+      .services.aria2.environment.RPC_SECRET | select(type == "string" and length > 0)
+      | {domain: $domain, secret: .}'
+}
+
+# 仅复制镜像入口。容器只提供原始静态资源，不能从 8140 取得启动凭据。
+build_webui() {
+  local dir=$1
+  docker compose cp ariang:/AriaNg/index.html "$dir/index.html"
+  if ! grep -Fq 'ng-app="ariaNg"' "$dir/index.html" || ! grep -Fq '</body>' "$dir/index.html"; then
+    fail "AriaNg 入口格式已变更，无法安全初始化。"
+  fi
+  sed -i 's/ng-app="ariaNg"/ng-csp="no-unsafe-eval"/; s|</body>|<script src="/webui.js"></script></body>|' "$dir/index.html"
+  cp webui.js "$dir/"
+
+  rpc_config >"$dir/webui.json" || fail "无法读取 RPC 配置。"
+  docker compose exec -T aria2 printenv RPC_SECRET | cmp -s - <(jq -r .secret "$dir/webui.json") ||
+    fail "无法确认运行中的 RPC 密钥与 .env 一致，请检查容器和升级步骤。"
+
+  chgrp "$caddy_group" "$dir" "$dir"/*
+  chmod 640 "$dir"/*
+  chmod 750 "$dir"
+  if (( EUID == 0 )); then
+    runuser -u caddy -- test -r "$dir/webui.json" || fail "请检查 caddy 用户对项目路径的访问权限。"
+  fi
+}
+
+write_site() {
+  local auth=basic_auth
+  # Caddy 2.8 之前的指令名（包括 Debian 的 2.6）。
+  if [[ $(caddy version) =~ ^v?2\.[0-7]\. ]]; then auth=basicauth; fi
+  cat <<EOF
+$domain {
+	$auth bcrypt {
+		admin $webui_hash
+	}
+	header {
+		Cache-Control "private, no-store"
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		Cross-Origin-Resource-Policy same-origin
+		Content-Security-Policy "default-src 'self'; connect-src 'self' wss://$domain; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+	}
+	encode zstd gzip
+	@foreign {
+		header Origin *
+		not header Origin https://$domain
+	}
+	@cross header_regexp Sec-Fetch-Site ^(cross-site|same-site)$
+	@wrongOrigin not header Origin https://$domain
+	@missingHeader not header X-AriaNg-Bootstrap 1
+	@entry path / /index.html /webui.js
+	route {
+		respond @foreign 403
+		respond @cross 403
+		handle /jsonrpc {
+			respond @wrongOrigin 403
+			reverse_proxy 127.0.0.1:8141 {
+				header_up -Authorization
+				header_up -Cookie
+				header_down -Access-Control-Allow-Origin
+				header_down -Access-Control-Allow-Credentials
+			}
+		}
+		handle /webui.json {
+			respond @missingHeader 403
+			file_server {
+				root $1
+			}
+		}
+		handle @entry {
+			file_server {
+				root $1
+			}
+		}
+		handle {
+			reverse_proxy 127.0.0.1:8140 {
+				header_up -Authorization
+				header_up -Cookie
+			}
+		}
+	}
+}
+EOF
+}
+
 # 临时文件不匹配 sites/*.caddy。更新失败时恢复原文件，首次安装则撤掉新文件。
 update_site() (
   local site=$caddy_dir/sites/aria2-onedrive-oneclick.caddy main=$caddy_dir/Caddyfile
-  local tmp changed=0 reloading=0
+  local tmp changed=0 reloading=0 env_tmp='' assets='' old
   [[ ! -L $site && ( ! -e $site || -f $site ) ]] || fail "站点路径异常，已停止。"
   if [[ $1 == remove && ! -e $site ]]; then return; fi
   tmp=$(mktemp -d "$caddy_dir/sites/.aria2.XXXXXXXX")
   # Invoked by the EXIT trap below.
   # shellcheck disable=SC2317
   finish_site() {
+    if [[ -n $env_tmp ]]; then rm -f -- "$env_tmp"; fi
     if (( changed )); then
       if [[ -f $tmp/previous ]] && ! mv -T "$tmp/previous" "$site"; then
         echo "无法恢复原站点文件，副本保留在 $tmp/previous。" >&2
@@ -84,10 +247,12 @@ update_site() (
         fi
       fi
     fi
+    if [[ -n $assets ]]; then rm -r -- "$assets"; fi
     rm -r -- "$tmp"
   }
   local had_site=0
   trap finish_site EXIT
+  old=$(active_webui)
   if [[ -f $site ]]; then
     cp -p "$site" "$tmp/previous"
     had_site=1
@@ -96,23 +261,29 @@ update_site() (
     changed=1
     rm -- "$site"
   else
-    cat >"$tmp/new" <<EOF
-$domain {
-	encode zstd gzip
-	handle /jsonrpc {
-		reverse_proxy 127.0.0.1:8141
-	}
-	handle {
-		reverse_proxy 127.0.0.1:8140
-	}
-}
-EOF
-    chmod 644 "$tmp/new"
+    [[ -d data && ! -L data && ! -L data/webui ]] || fail "请检查 data 和 data/webui 目录。"
+    mkdir -p data/webui
+    chgrp "$caddy_group" data data/webui
+    chmod 710 data data/webui
+    assets=$(mktemp -d "$base/data/webui/site.XXXXXXXX")
+    build_webui "$assets"
+    if (( save_webui )); then
+      env_tmp=$(mktemp .env.tmp.XXXXXXXX)
+      awk '!/^(DOMAIN|WEBUI_PASSWORD_HASH)=/' .env >"$env_tmp"
+      printf "DOMAIN=%s\nWEBUI_PASSWORD_HASH='%s'\n" "$domain" "$webui_hash" >>"$env_tmp"
+    fi
+    write_site "$assets" >"$tmp/new"
+    chgrp "$caddy_group" "$tmp/new"
+    chmod 640 "$tmp/new"
     changed=1
     mv -T "$tmp/new" "$site"
   fi
   caddy validate --config "$main"
   reloading=1
   systemctl reload caddy
+  if [[ -n $env_tmp ]]; then mv -T "$env_tmp" .env; fi
   changed=0
+  assets=''
+  # 新站点和密码均已生效，此时才能移除旧版本的启动文件。
+  if [[ -n $old ]]; then rm -r -- "$old"; fi
 )
