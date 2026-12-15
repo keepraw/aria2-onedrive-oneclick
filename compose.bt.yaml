@@ -1,0 +1,6 @@
+# 仅通过 .env 中的 COMPOSE_FILE 合并到 compose.yaml。
+services:
+  aria2:
+    ports:
+      - "6888:6888/tcp"
+      - "6888:6888/udp"

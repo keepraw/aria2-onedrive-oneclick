@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
-BASE="/opt/aria2-onedrive"
-cd "$BASE"
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+source ./lib.sh
+
+[[ $# == 0 ]] || fail "下线不会删除数据，请运行 bash uninstall.sh，不带参数。"
+require_project
+require_caddy
+check_compose
+update_site remove
 docker compose down
-if [[ "${1:-}" == "--purge" ]]; then
-  echo "Removing ALL downloads, Aria2 state and rclone credentials in $BASE"
-  rm -rf "$BASE"
-else
-  echo "Containers removed. Data and credentials preserved at $BASE."
-  echo "To permanently delete them, run: $0 --purge"
-fi
+echo "已下线。$base 下的 .env 和 data/ 均已保留。"

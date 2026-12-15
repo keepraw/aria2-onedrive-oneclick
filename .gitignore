@@ -1,4 +1,7 @@
 .env
 *.log
-config/rclone.conf
-config/aria2.session
+/data/
+/.migration.*/
+/.env.tmp.*
+/config/
+/downloads/
