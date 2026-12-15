@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd -- "$(dirname -- "$0")"
+cd -P -- "$(dirname -- "$0")"
 source ./lib.sh
 
 [[ $# == 0 || ( $# == 1 && ( $1 == --site-only || $1 == --reset-password ) ) ]] ||
   fail "请运行 bash upgrade.sh [--site-only | --reset-password]。"
 require_project
 lock_project
+check_old_projects upgrade
+check_target upgrade
 require_caddy
+check_data_paths
 check_compose
 read_webui "${1:-}"
 if [[ $# == 0 ]]; then

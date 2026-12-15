@@ -3,11 +3,12 @@
 set +x +a
 umask 077
 unset ARIA2_RPC_SECRET DOMAIN WEBUI_PASSWORD WEBUI_PASSWORD_HASH TZ COMPOSE_FILE COMPOSE_PROJECT_NAME
-base=/opt/aria2-onedrive-oneclick
-# Used by install.sh and migrate.sh, which source this file.
-# shellcheck disable=SC2034
-legacy=/opt/aria2-onedrive
+parent=/opt
+project=keepraw-download
+base=$parent/$project
+old_projects=(aria2-onedrive aria2-onedrive-oneclick)
 caddy_dir=/etc/caddy
+site=$caddy_dir/sites/$project.caddy
 caddy_group=caddy
 config=data/config
 
@@ -22,14 +23,75 @@ lock_project() {
 }
 
 require_project() {
-  [[ $EUID == 0 && $PWD == "$base" ]] || fail "请在 $base 的仓库中以 root 运行。"
+  [[ $EUID == 0 && $(pwd -P) == "$base" ]] || fail "请在 $base 的仓库中以 root 运行。"
+  local endpoint
+  endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+  [[ -z ${DOCKER_HOST:-} && -z ${DOCKER_CONTEXT:-} &&
+    ( $endpoint == unix:///var/run/docker.sock || $endpoint == unix:///run/docker.sock ) ]] ||
+    fail "请取消 DOCKER_HOST 和 DOCKER_CONTEXT，使用本机 Docker 默认套接字。"
   docker compose version >/dev/null || fail "请先按 keepraw/ops 初始化 Docker 和 Compose。"
+}
+
+# 两个标签须分别检查。-p 或移动目录后，可能只有一个标签仍与原部署相符。
+project_containers() {
+  docker ps -aq --filter "label=com.docker.compose.$1" | sort
+}
+
+check_old_projects() {
+  local name path label ids
+  for name in "${old_projects[@]}"; do
+    path=$parent/$name
+    if [[ $1 == install && ( -e $path || -L $path ) ]]; then
+      fail "发现 $path。请按 DEPLOY.md 迁移，已迁移请用 upgrade.sh。"
+    fi
+    path=$caddy_dir/sites/$name.caddy
+    [[ ! -e $path && ! -L $path ]] ||
+      fail "发现旧站点 $path。请按 DEPLOY.md 备份、移出导入范围、验证并重载 Caddy。"
+    for label in "project=$name" "project.working_dir=$parent/$name"; do
+      ids=$(project_containers "$label") || fail "无法核对旧项目容器，请检查本机 Docker。"
+      [[ -z $ids ]] || fail "发现 $name 相关容器（含已停止）。请按 DEPLOY.md 核对并在旧目录执行 down。"
+    done
+  done
+}
+
+check_target() {
+  local named here running='' listeners ports
+  named=$(project_containers "project=$project") || fail "无法核对 $project 容器。"
+  here=$(project_containers "project.working_dir=$base") || fail "无法核对 $base 容器。"
+  [[ $named == "$here" ]] || fail "Compose 项目名与工作目录不匹配，请按 DEPLOY.md 核对容器归属。"
+  if [[ $1 == new ]]; then
+    [[ ! -e $site && ! -L $site && -z $named ]] ||
+      fail "已有 $project 站点或容器，拒绝覆盖。请按 DEPLOY.md 核对原部署。"
+  else
+    check_managed_site
+  fi
+  if [[ $1 == down ]]; then return; fi
+  if [[ -n $named ]]; then
+    running=$(docker ps -q --filter "label=com.docker.compose.project=$project") || fail "无法核对 $project 运行状态。"
+  fi
+  if [[ -z $running ]]; then
+    listeners=$(ss -H -ltn '( sport = :8140 or sport = :8141 )') || fail "请安装 iproute2 并检查监听端口。"
+    ports=$(docker ps --format '{{.Ports}}') || fail "无法核对 Docker 端口。"
+    [[ -z $listeners && ! $ports =~ :(8140|8141)'->' ]] || fail "8140 或 8141 已被占用，请先排查。"
+  fi
+}
+
+check_managed_site() {
+  [[ ! -L $site && ( ! -e $site || ( -f $site && $(head -n 1 "$site") == "# Managed by $project" ) ) ]] ||
+    fail "无法确认 $site 由本项目生成，拒绝修改。请按 DEPLOY.md 检查并备份。"
+}
+
+check_data_paths() {
+  local path
+  for path in data "$config" data/downloads data/webui "$config"/{aria2.conf,aria2.session,rclone.conf,script.conf,rclone.env}; do
+    [[ ! -L $path ]] || fail "请检查 $path，不能使用软链接。"
+  done
 }
 
 require_caddy() {
   local main=$caddy_dir/Caddyfile
   if ! command -v caddy >/dev/null || ! command -v systemctl >/dev/null ||
-    [[ ! -d $caddy_dir/sites || ! -f $main ]]; then
+    [[ ! -d $caddy_dir/sites || ! -f $main || -L $caddy_dir || -L $caddy_dir/sites || -L $main ]]; then
     fail "请先按 keepraw/ops 初始化宿主机 Caddy。"
   fi
   [[ $(sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$main") == 'import sites/*.caddy' ]] ||
@@ -87,7 +149,17 @@ prompt_password() {
 check_compose() {
   [[ -f .env && ! -L .env ]] || fail "缺少项目 .env 文件。"
   chmod 600 .env
-  docker compose config --quiet 2>/dev/null || fail "请检查 .env、ARIA2_RPC_SECRET 和 Compose 配置。"
+  if [[ $PWD != "$base" ]]; then
+    # 本地 --prepare 不需要宿主机 Caddy 或 jq。
+    docker compose config --quiet 2>/dev/null || fail "请检查 .env、ARIA2_RPC_SECRET 和 Compose 配置。"
+    return
+  fi
+  docker compose config --format json 2>/dev/null | jq -e --arg name "$project" --arg root "$PWD/data" '
+    .name == $name and
+    (.services.aria2.volumes |
+      any(.target == "/config" and .source == ($root + "/config")) and
+      any(.target == "/downloads" and .source == ($root + "/downloads")))' >/dev/null ||
+    fail "请检查 .env、ARIA2_RPC_SECRET、Compose 项目名和数据目录。"
 }
 
 project_rclone() {
@@ -116,6 +188,13 @@ check_remote() {
 }
 
 start_project() {
+  if [[ ! -e $site ]]; then
+    # 即使旧站点改过文件名，也不能让已导入的同名主机转发到新容器。
+    caddy adapt --config "$caddy_dir/Caddyfile" 2>/dev/null |
+      jq -e --arg domain "$domain" '
+        [.. | objects | .host? | arrays | .[] | strings | ascii_downcase] | index($domain) == null' >/dev/null ||
+      fail "无法确认域名空闲，请检查 Caddy 配置及同域名旧站点，按 DEPLOY.md 迁移。"
+  fi
   if [[ -z ${1:-} ]]; then
     # 在线更新不能先换掉容器的密钥，否则站点回退后旧页面将无法连接。
     local active
@@ -125,6 +204,9 @@ start_project() {
         fail "RPC 密钥与当前站点不一致。请核对 .env，轮换密钥请按 DEPLOY.md 先下线。"
     fi
     docker compose pull
+    # 交互授权或拉取镜像期间可能有人恢复了旧部署。
+    check_old_projects upgrade
+    check_target upgrade
     docker compose up -d
   fi
   update_site install
@@ -132,10 +214,11 @@ start_project() {
 }
 
 active_webui() {
-  local site=$caddy_dir/sites/aria2-onedrive-oneclick.caddy dir
+  local dir
   [[ -f $site && ! -L $site && ! -L data && ! -L data/webui ]] || return 0
   for dir in "$base"/data/webui/site.????????; do
-    if [[ -d $dir && ! -L $dir ]] && grep -Fq "root $dir" "$site"; then
+    if [[ -d $dir && ! -L $dir ]] &&
+      awk -v dir="$dir" '$1 == "root" && $2 == dir { found=1 } END { exit !found }' "$site"; then
       printf '%s\n' "$dir"
       return
     fi
@@ -177,6 +260,7 @@ write_site() {
   # Caddy 2.8 之前的指令名（包括 Debian 的 2.6）。
   if [[ $(caddy version) =~ ^v?2\.[0-7]\. ]]; then auth=basicauth; fi
   cat <<EOF
+# Managed by $project
 $domain {
 	$auth bcrypt {
 		admin $webui_hash
@@ -233,11 +317,11 @@ EOF
 
 # 临时文件不匹配 sites/*.caddy。更新失败时恢复原文件，首次安装则撤掉新文件。
 update_site() (
-  local site=$caddy_dir/sites/aria2-onedrive-oneclick.caddy main=$caddy_dir/Caddyfile
+  local main=$caddy_dir/Caddyfile
   local tmp changed=0 reloading=0 env_tmp='' assets='' old
-  [[ ! -L $site && ( ! -e $site || -f $site ) ]] || fail "站点路径异常，已停止。"
+  check_managed_site
   if [[ $1 == remove && ! -e $site ]]; then return; fi
-  tmp=$(mktemp -d "$caddy_dir/sites/.aria2.XXXXXXXX")
+  tmp=$(mktemp -d "$caddy_dir/sites/.keepraw-download.XXXXXXXX")
   # Invoked by the EXIT trap below.
   # shellcheck disable=SC2317
   finish_site() {
@@ -286,8 +370,14 @@ update_site() (
     write_site "$assets" >"$tmp/new"
     chgrp "$caddy_group" "$tmp/new"
     chmod 640 "$tmp/new"
+    if (( had_site )); then
+      if [[ -L $site ]] || ! cmp -s "$tmp/previous" "$site"; then fail "站点已被修改，未覆盖。"; fi
+      mv -T "$tmp/new" "$site"
+    else
+      mv -nT "$tmp/new" "$site"
+      [[ ! -e $tmp/new ]] || fail "站点文件已出现，未覆盖。"
+    fi
     changed=1
-    mv -T "$tmp/new" "$site"
   fi
   caddy validate --config "$main"
   reloading=1

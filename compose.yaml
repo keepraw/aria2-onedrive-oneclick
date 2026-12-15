@@ -1,4 +1,4 @@
-name: aria2-onedrive-oneclick
+name: keepraw-download
 
 services:
   aria2:

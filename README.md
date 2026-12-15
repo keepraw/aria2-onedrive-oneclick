@@ -1,13 +1,17 @@
-# Aria2 OneDrive One-Click
-
-## 这是什么
+# keepraw-download
 
 用 AriaNg 网页管理 Aria2 下载，完成后自动移到 OneDrive。
 
-**首次安装**先把域名解析到服务器，放通 TCP 80 和 443。在 root 终端运行以下命令。支持的系统和已有部署的处理方式见[部署文档](DEPLOY.md)。
+## 首次安装
+
+已有服务请看[升级](DEPLOY.md#升级)或[旧版迁移](DEPLOY.md#从旧目录迁移仅一次)，不要重复安装。
+
+在[支持的 Debian 或 Ubuntu 主机](DEPLOY.md#一条命令安装)上，将域名解析到服务器，放通 TCP 80 和 443。在 root 的 Bash 终端执行以下命令。
+
+> [GitHub 仓库](https://github.com/keepraw/keepraw-download)改名后此命令才可用。改名前新地址可能返回 404，见[本地审阅与切换顺序](DEPLOY.md#仓库改名顺序)。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/main/bootstrap.sh | bash
+(set -o pipefail && curl -fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh | bash)
 ```
 
 1. 输入域名和自设的 WebUI 密码。首次连接 OneDrive 时，按提示完成授权；有多个 rclone 远端时，选择要用的那个。
@@ -15,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/mai
 
 ## 本地运行
 
-仅供开发测试，见[本地测试](DEPLOY.md#本地测试)。已有安装请看[升级或旧版迁移](DEPLOY.md#升级)。
+仅供开发测试，见[本地测试](DEPLOY.md#本地测试)。
 
 ## 测试
 

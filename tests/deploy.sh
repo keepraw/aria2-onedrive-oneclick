@@ -8,29 +8,30 @@ bash "$tests/bootstrap.sh"
 
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
-export work HOME=$work DOCKER_CONFIG=$work/docker DOCKER_HOST=unix://$work/no-daemon
+export work HOME=$work DOCKER_CONFIG=$work/docker
 export XDG_CONFIG_HOME=$work/xdg/config XDG_DATA_HOME=$work/xdg/data
-unset COMPOSE_FILE COMPOSE_PROJECT_NAME ARIA2_RPC_SECRET DOCKER_CONTEXT RCLONE_CONFIG
-mkdir -p "$work"/{project,bin,docker,caddy/sites}
-cp -- *.sh compose*.yaml .env.example webui.js "$work/project/"
-cd "$work/project"
+unset COMPOSE_FILE COMPOSE_PROJECT_NAME ARIA2_RPC_SECRET DOCKER_CONTEXT DOCKER_HOST RCLONE_CONFIG
+mkdir -p "$work"/{opt/keepraw-download,bin,docker,caddy/sites}
+cp -- *.sh compose*.yaml .env.example webui.js "$work/opt/keepraw-download/"
+cd "$work/opt/keepraw-download"
+old=$work/opt/aria2-onedrive
+previous=$work/opt/aria2-onedrive-oneclick
 echo 'import sites/*.caddy' >"$work/caddy/Caddyfile"
-site=$work/caddy/sites/aria2-onedrive-oneclick.caddy
+site=$work/caddy/sites/keepraw-download.caddy
 
 # 只替换临时副本的宿主机路径和 root 检查。
-cat >>lib.sh <<'EOF'
-base=$work/project
-legacy=$work/old
-caddy_dir=$work/caddy
-caddy_group=$(id -gn)
-require_project() { [[ $PWD == "$base" ]]; }
-EOF
+# shellcheck disable=SC2016
+sed -i -e "s|^parent=/opt$|parent=$work/opt|" -e "s|^caddy_dir=/etc/caddy$|caddy_dir=$work/caddy|" \
+  -e "s|^caddy_group=caddy$|caddy_group=$(id -gn)|" -e 's/\$EUID == 0/1 == 1/' lib.sh
 real_docker=$(command -v docker)
 export real_docker
 cat >"$work/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+export DOCKER_HOST=unix://$work/no-daemon
 case "$1 $2" in
+  'context inspect') echo unix:///var/run/docker.sock ;;
+  'compose version') echo v2 ;;
   'compose config') exec "$real_docker" "$@" ;;
   'compose pull'|'compose down') echo "$*" >>"$work/calls" ;;
   'compose up')
@@ -43,7 +44,16 @@ case "$1 $2" in
     [[ $3 == ariang:/AriaNg/index.html ]]
     printf '%s\n' '<html ng-app="ariaNg"><body><script src="js/aria-ng-test.js"></script></body></html>' >"$4"
     if [[ -e $work/invalid-html ]]; then echo unexpected >"$4"; fi ;;
-  'ps -aq') if [[ -e $work/running ]]; then echo old; fi ;;
+  'ps -aq')
+    [[ $# == 4 && $3 == --filter && $4 == label=com.docker.compose.project* ]]
+    if [[ -e $work/docker-error ]]; then exit 1; fi
+    if [[ -f $work/containers ]] && grep -Fxq "$4" "$work/containers"; then echo stopped; fi ;;
+  'ps -q')
+    [[ $* == 'ps -q --filter label=com.docker.compose.project=keepraw-download' ]]
+    if [[ -f $work/active ]]; then echo running; fi ;;
+  'ps --format')
+    [[ $3 == '{{.Ports}}' ]]
+    if [[ -e $work/published ]]; then echo '127.0.0.1:8140->6880/tcp'; fi ;;
   'run --rm')
     [[ $* == *"rclone/rclone@sha256:"* && $* == *'--log-driver none '* ]]
     [[ $* == *"RCLONE_CONFIG=/config/rclone.conf -v $PWD/data/config:/config"* ]]
@@ -65,6 +75,11 @@ case "$1 $2" in
     esac ;;
   *) exit 1 ;;
 esac
+EOF
+cat >"$work/bin/ss" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == '-H -ltn ( sport = :8140 or sport = :8141 )' ]] || exit 1
+if [[ -e $work/listener ]]; then echo 'LISTEN 0 100 127.0.0.1:8141'; fi
 EOF
 cat >"$work/bin/rclone" <<'EOF'
 #!/usr/bin/env bash
@@ -122,7 +137,7 @@ rm "$work/no-host"
 grep -Eq '^ARIA2_RPC_SECRET=[0-9a-f]{64}$' .env
 [[ $(stat -c %a .env) == 600 ]]
 docker compose config --format json | jq -e '
-  .name == "aria2-onedrive-oneclick" and
+  .name == "keepraw-download" and
   (.services | keys == ["aria2","ariang"]) and (.networks | keys == ["default"]) and
   all(.services[]; .restart == "unless-stopped" and .container_name == null and
     .logging.options == {"max-file":"3","max-size":"10m"} and
@@ -146,17 +161,14 @@ for scenario in mismatch long failure; do
   python3 "$tests/terminal.py" "$scenario" install.sh
   cmp "$work/first.env" .env
 done
-[[ ! -e $site ]]
-[[ -z $(find data/webui -mindepth 1) ]]
-grep -qx 'compose up -d' "$work/calls"
+[[ ! -e $site && ! -e data/webui && ! -e $work/runtime ]]
+grep -q '无法确认域名空闲' "$work/out"
 cmp "$work/first.env" .env
 mv "$work/caddy/sites/other.caddy" "$work/invalid"
 
 # 停机迁移必须保留旧树、隐藏文件和自定义目标，拒绝覆盖。
-mv data "$work/old"
-mv .env "$work/old/.env"
-old=$work/old
-rm -d "$old/webui"
+mv data "$old"
+mv .env "$old/.env"
 sed -i '/^WEBUI_PASSWORD_HASH=/d' "$old/.env"
 # Keep this value literal to verify the script does not source .env.
 # shellcheck disable=SC2016
@@ -165,10 +177,20 @@ printf 'drive-name=disk\ndrive-dir=/My Files\nupload-log=/config/upload.log\n' >
 echo 'RCLONE_TRANSFERS=1' >"$old/config/rclone.env"
 echo session >"$old/config/aria2.session"
 echo partial >"$old/downloads/.file.aria2"
-touch "$work/running"
-expect_failure migrate.sh
-[[ ! -e data && ! -e .env ]]
-mv "$work/running" "$work/stopped"
+for name in aria2-onedrive aria2-onedrive-oneclick keepraw-download; do
+  for label in "project=$name" "project.working_dir=$work/opt/$name"; do
+    echo "label=com.docker.compose.$label" >"$work/containers"
+    expect_failure migrate.sh
+    [[ ! -e data && ! -e .env ]]
+  done
+done
+rm "$work/containers"
+for blocker in docker-error listener published; do
+  touch "$work/$blocker"
+  expect_failure migrate.sh
+  [[ ! -e data && ! -e .env ]]
+  rm "$work/$blocker"
+done
 real_mv=$(command -v mv)
 export real_mv
 cat >"$work/bin/mv" <<'EOF'
@@ -193,7 +215,8 @@ for path in config/{rclone.conf,rclone.env,aria2.session} downloads/.file.aria2;
 done
 grep -qx 'upload-log=/config/upload.log' "$old/config/script.conf"
 head -n 2 "$old/config/script.conf" | cmp - data/config/script.conf
-[[ ! -e evaluated && $(head -n 1 "$site") == 'dl.example.com {' ]]
+[[ ! -e evaluated && $(head -n 1 "$site") == '# Managed by keepraw-download' ]]
+grep -Fxq 'dl.example.com {' "$site"
 if grep -Fqf <(sed -n 's/^ARIA2_RPC_SECRET=//p' .env) "$work/out"; then exit 1; fi
 
 # 使用 Caddy 实际的执行顺序检查全站认证、来源检查、启动文件和两个上游。
@@ -232,6 +255,112 @@ assert_assets() {
   if grep -Fqf "$work/runtime" "$work/out" "$work/calls" "$site" "$dir/index.html" "$dir/webui.js"; then exit 1; fi
 }
 assert_assets
+
+# 模拟已合并版本的部署。旧站点引用旧目录，WebUI 已有密码，BT 已启用。
+previous_site=$work/caddy/sites/aria2-onedrive-oneclick.caddy
+disabled=$previous_site.disabled-keepraw-download
+mv "$site" "$work/template"
+mkdir "$previous"
+mv .env data "$previous/"
+sed "1d;s|$PWD/data/|$previous/data/|g" "$work/template" >"$previous_site"
+sed -i 's|^TZ=.*|TZ=Asia/Tokyo|' "$previous/.env"
+sed -i '/^TZ=/a COMPOSE_FILE=compose.yaml:compose.bt.yaml' "$previous/.env"
+echo keep >"$previous/data/.settings"
+echo keep >"$previous/data/config/aria2.conf"
+cp "$previous_site" "$work/rollback.caddy"
+tar -C "$previous" -cpf "$work/rollback.tar" .env data
+cp "$work/calls" "$work/before"
+mv "$old" "$work/archived"
+expect_failure install.sh --prepare
+expect_failure migrate.sh
+cmp "$work/rollback.caddy" "$previous_site"
+[[ ! -e data && ! -e .env && ! -e $site ]]
+mv "$previous_site" "$disabled"
+mv "$work/archived" "$old"
+expect_failure migrate.sh
+grep -q '发现两个旧目录' "$work/out"
+expect_failure migrate.sh other
+ln -s "$work/missing" .env
+expect_failure migrate.sh aria2-onedrive-oneclick
+[[ -L .env && ! -e data ]]
+rm .env
+mkdir data
+expect_failure migrate.sh aria2-onedrive-oneclick
+rmdir data
+echo 'other.example.com {}' >"$site"
+expect_failure migrate.sh aria2-onedrive-oneclick
+grep -qx 'other.example.com {}' "$site"
+rm "$site"
+mv "$previous/data" "$work/linked"
+ln -s "$work/linked" "$previous/data"
+expect_failure migrate.sh aria2-onedrive-oneclick
+rm "$previous/data"
+mv "$work/linked" "$previous/data"
+bash migrate.sh aria2-onedrive-oneclick >>"$work/out"
+cmp "$previous/.env" .env
+diff -qr --exclude=webui "$previous/data" data
+[[ ! -e data/webui && ! -e $site && ! -e evaluated ]]
+expect_failure migrate.sh aria2-onedrive-oneclick
+expect_failure install.sh
+
+# 旧站点或容器重现、Docker 标签不符、端口被占用时不能启动，不能改写站点。
+for name in aria2-onedrive aria2-onedrive-oneclick keepraw-download; do
+  for label in "project=$name" "project.working_dir=$work/opt/$name"; do
+    echo "label=com.docker.compose.$label" >"$work/containers"
+    expect_failure upgrade.sh
+  done
+done
+rm "$work/containers"
+for blocker in published listener; do
+  touch "$work/$blocker"
+  expect_failure upgrade.sh
+  rm "$work/$blocker"
+done
+echo COMPOSE_PROJECT_NAME=aria2-onedrive-oneclick >>.env
+expect_failure upgrade.sh
+cp "$previous/.env" .env
+cp "$disabled" "$previous_site"
+expect_failure upgrade.sh
+expect_failure upgrade.sh --site-only
+mv "$previous_site" "$work/caddy/sites/renamed.caddy"
+expect_failure upgrade.sh
+mv "$work/caddy/sites/renamed.caddy" "$site"
+expect_failure upgrade.sh
+expect_failure uninstall.sh
+cmp "$work/rollback.caddy" "$site"
+rm "$site"
+cmp "$work/before" "$work/calls"
+
+# 新站点首次重载失败时应能单独恢复旧站点和原启动文件，再下线重试。
+touch "$work/reload-error"
+expect_failure upgrade.sh
+rm "$work/reload-error"
+[[ ! -e $site && ! -e $previous_site && -z $(find data/webui -mindepth 1) ]]
+cmp "$previous/.env" .env
+bash uninstall.sh >>"$work/out" 2>&1
+mv "$disabled" "$previous_site"
+cmp "$work/rollback.caddy" "$previous_site"
+caddy validate --config "$work/caddy/Caddyfile" >>"$work/out" 2>&1
+systemctl reload caddy
+tar -C "$previous" -df "$work/rollback.tar"
+mv "$previous_site" "$disabled"
+setsid --wait bash upgrade.sh >>"$work/out" 2>&1
+assert_assets
+cmp "$previous/.env" .env
+diff -qr --exclude=webui "$previous/data" data
+tar -C "$previous" -df "$work/rollback.tar"
+docker compose config --format json | jq -e '
+  .name == "keepraw-download" and .services.aria2.environment.TZ == "Asia/Tokyo" and
+  ([.services.aria2.ports[] | select(.published=="6888") | .protocol] | sort == ["tcp","udp"])' >/dev/null
+sed -n 's/^ARIA2_RPC_SECRET=//p' "$previous/.env" | cmp - "$work/runtime"
+sed -n "s/^WEBUI_PASSWORD_HASH='\\(.*\\)'$/\\1/p" "$previous/.env" >"$work/hash"
+[[ -s $work/hash && ! -e $previous_site ]]
+grep -Fqf "$work/hash" "$site"
+if grep -Fqf "$work/hash" "$work/out" "$work/calls" || grep -Fq "$previous/" "$site"; then exit 1; fi
+printf 'label=com.docker.compose.project=keepraw-download\nlabel=com.docker.compose.project.working_dir=%s\n' "$PWD" >"$work/containers"
+touch "$work/published"
+expect_failure upgrade.sh
+touch "$work/active"
 cp .env "$work/existing.env"
 setsid --wait bash upgrade.sh >>"$work/out" 2>&1
 cmp .env "$work/existing.env"
@@ -283,11 +412,13 @@ bash uninstall.sh >>"$work/out" 2>&1
 
 # 新克隆直接安装。也可用事先填写的域名、单引号哈希和已有凭据无人值守安装。
 mv "$old" "$work/archived"
+mv "$previous" "$work/archived-previous"
+rm "$work/containers" "$work/active" "$work/published"
 mv data "$work/saved"
 mv .env "$work/saved.env"
 # 模拟没有宿主机 rclone 的旧用户。命令白名单中保留容器替身。
 mkdir "$work/no-rclone"
-for cmd in bash dirname flock install chmod grep mktemp sed openssl rm mv mkdir id cat docker; do
+for cmd in bash dirname flock install chmod grep mktemp sed openssl rm mv mkdir id cat docker jq sort ss; do
   ln -s "$(command -v "$cmd")" "$work/no-rclone/$cmd"
 done
 printf '[legacy]\n' >"$HOME/.rclone.conf"
@@ -306,7 +437,7 @@ printf '[o]\n' >"$work/host.conf"
 python3 "$tests/terminal.py" install install.sh
 assert_assets
 cp .env "$work/installed.env"
-setsid --wait bash install.sh >>"$work/out" 2>&1
+expect_failure install.sh
 cmp .env "$work/installed.env"
 assert_assets
 sed -i 's/^WEBUI_PASSWORD_HASH=.*/WEBUI_PASSWORD_HASH=invalid/' .env
@@ -315,6 +446,10 @@ cp "$work/installed.env" .env
 echo 'WEBUI_PASSWORD_HASH=' >>.env
 expect_failure upgrade.sh --site-only
 cp "$work/installed.env" .env
+bash uninstall.sh >>"$work/out" 2>&1
+setsid --wait bash install.sh >>"$work/out" 2>&1
+cmp .env "$work/installed.env"
+assert_assets
 sed -i 's/^ARIA2_RPC_SECRET=.*/ARIA2_RPC_SECRET=changed/' .env
 expect_failure upgrade.sh --site-only
 expect_failure upgrade.sh

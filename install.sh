@@ -4,23 +4,23 @@ if [[ -z ${BASH_SOURCE[0]:-} ]]; then
   echo "管道安装请使用 README.md 中的 bootstrap.sh。install.sh 需要完整仓库。" >&2
   exit 1
 fi
-cd -- "$(dirname -- "$0")"
+cd -P -- "$(dirname -- "$0")"
 source ./lib.sh
 
 [[ $# == 0 || ( $# == 1 && $1 == --prepare ) ]] || fail "请运行 bash install.sh [--prepare]。"
-if [[ $PWD == "$base" && ( -e $legacy || -L $legacy ) ]]; then
-  fail "发现旧目录。请按 DEPLOY.md 迁移，已有新目录数据时用 upgrade.sh。"
-fi
-lock_project
-for path in data "$config" data/downloads "$config"/{rclone.conf,script.conf,rclone.env}; do
-  [[ ! -L $path ]] || fail "请检查 $path，安装时不跟随软链接。"
+for name in "${old_projects[@]}"; do
+  [[ $PWD != "$parent/$name" ]] || fail "请勿在旧目录安装，请按 DEPLOY.md 迁移到 $base。"
 done
+if [[ $# == 0 || $PWD == "$base" ]]; then require_project; fi
+lock_project
+if [[ $PWD == "$base" ]]; then
+  check_old_projects install
+  check_target new
+fi
+check_data_paths
 [[ ! -e $config/aria2.conf && ! -e $config/aria2.session ]] ||
   fail "已有 Aria2 状态，请用 upgrade.sh，避免重新初始化。"
-if [[ $# == 0 ]]; then
-  require_project
-  require_caddy
-fi
+if [[ $# == 0 ]]; then require_caddy; fi
 if [[ ! -e .env && ! -L .env ]]; then install -m 600 .env.example .env; fi
 [[ -f .env && ! -L .env ]] || fail "请检查项目 .env 文件。"
 chmod 600 .env

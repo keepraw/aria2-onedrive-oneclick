@@ -50,7 +50,7 @@ assert not answers, "missing tty prompts"
 success = case in ("install", "upgrade", "reset", "choose", "config")
 assert (status == 0) == success, "unexpected interactive exit status"
 env = Path(".env").read_bytes()
-site = Path(os.environ["work"], "caddy/sites/aria2-onedrive-oneclick.caddy")
+site = Path(os.environ["work"], "caddy/sites/keepraw-download.caddy")
 assert password not in output and password not in env
 assert not site.exists() or password not in site.read_bytes()
 for path in Path("data/webui").glob("site.*/*"):

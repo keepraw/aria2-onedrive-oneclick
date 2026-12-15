@@ -7,8 +7,11 @@ trap 'rm -r -- "$sandbox"' EXIT
 export sandbox SHELL=/bin/bash
 unset DOCKER_HOST DOCKER_CONTEXT
 bin=$sandbox/bin
-base=$sandbox/opt/aria2-onedrive-oneclick
-legacy=$sandbox/opt/aria2-onedrive
+base=$sandbox/opt/keepraw-download
+install_command='(set -o pipefail && curl -fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh | bash)'
+for doc in README.md DEPLOY.md; do
+  grep -Fxq "$install_command" "$doc"
+done
 mkdir -p "$sandbox"/{opt,etc,bin,available,systemd}
 for cmd in bash cat cp flock grep mkdir mktemp mv rm sed sha256sum; do
   ln -s "$(command -v "$cmd")" "$bin/$cmd"
@@ -42,10 +45,11 @@ set -eu
 case ${0##*/} in
   dpkg) [[ $* == --print-architecture ]]; echo "${arch:-amd64}" ;;
   curl)
-    if [[ $* == '-fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/main/bootstrap.sh' ]]; then
+    if [[ $* == '-fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh' ]]; then
+      if [[ -f $sandbox/before-rename ]]; then exit 22; fi
       cat "$sandbox/bootstrap.sh"
     else
-      [[ $* == "-fsSL https://raw.githubusercontent.com/keepraw/ops/"*"/host/bootstrap.sh -o $sandbox/opt/.aria2-install."*"/ops.sh" ]]
+      [[ $* == "-fsSL https://raw.githubusercontent.com/keepraw/ops/"*"/host/bootstrap.sh -o $sandbox/opt/.keepraw-download-install."*"/ops.sh" ]]
       [[ $2 =~ /ops/[0-9a-f]{40}/host/ ]]
       echo download >>"$sandbox/calls"
       if [[ -f $sandbox/download-error ]]; then exit 22; fi
@@ -67,7 +71,7 @@ case ${0##*/} in
       *) exit 1 ;;
     esac ;;
   git)
-    [[ $* == "clone --branch main --single-branch https://github.com/keepraw/aria2-onedrive-oneclick.git $sandbox/opt/.aria2-install."*"/project" ]]
+    [[ $* == "clone --branch main --single-branch https://github.com/keepraw/keepraw-download.git $sandbox/opt/.keepraw-download-install."*"/project" ]]
     [[ $GIT_TERMINAL_PROMPT == 0 && ! -t 0 ]]
     echo clone >>"$sandbox/calls"
     if [[ -f $sandbox/bad-clone ]]; then exit 37; fi
@@ -92,9 +96,8 @@ case ${0##*/} in
     case $* in
       'context inspect '*) echo unix:///var/run/docker.sock ;;
       'compose version --short') echo 2.32.1 ;;
-      'ps -aq --filter label=com.docker.compose.project=aria2-onedrive-oneclick') ;;
-      "ps -aq --filter label=com.docker.compose.project.working_dir=$sandbox/opt/aria2-onedrive")
-        if [[ -f $sandbox/legacy-container ]]; then echo old; fi ;;
+      'ps -aq --filter label=com.docker.compose.project'*)
+        if [[ -f $sandbox/container && $# == 4 && $4 == "$(cat "$sandbox/container")" ]]; then echo stopped; fi ;;
       'ps --format {{.Ports}}') if [[ -f $sandbox/published ]]; then echo '127.0.0.1:8140->6880/tcp'; fi ;;
       *) exit 1 ;;
     esac ;;
@@ -107,14 +110,14 @@ for cmd in apt-get dpkg systemctl ss curl runuser; do ln -s mock "$bin/$cmd"; do
 for cmd in git jq openssl caddy docker; do cp "$bin/mock" "$sandbox/available/$cmd"; done
 cat >"$sandbox/installer" <<'EOF'
 set -eu
-[[ $# == 0 && -t 0 && -d .git && $PWD == "$sandbox/opt/aria2-onedrive-oneclick" ]]
+[[ $# == 0 && -t 0 && -d .git && $PWD == "$sandbox/opt/keepraw-download" ]]
 echo install >>"$sandbox/calls"
 if [[ -f $sandbox/interrupt ]]; then echo keep >.env; exit 29; fi
 EOF
 
 # PATH is deliberately expanded by the child shell.
 # shellcheck disable=SC2016
-pipeline='export PATH="$sandbox/bin"; set -o pipefail; curl -fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/main/bootstrap.sh | bash'
+pipeline='export PATH="$sandbox/bin"; '"$install_command"
 run_test() {
   local status=0
   : >"$sandbox/calls"
@@ -125,10 +128,13 @@ run_test() {
     exit 1
   fi
   if [[ ${3:-} == unchanged ]]; then [[ ! -s $sandbox/calls ]]; fi
-  if compgen -G "$sandbox/opt/.aria2-install.*" >/dev/null; then exit 1; fi
+  if compgen -G "$sandbox/opt/.keepraw-download-install.*" >/dev/null; then exit 1; fi
 }
 
 # 拒绝无终端、旧版、已有数据、主机不兼容及被占用的端口，均不调用 apt 或 git。
+touch "$sandbox/before-rename"
+run_test 22 '' unchanged
+rm "$sandbox/before-rename"
 if setsid --wait bash -c "$pipeline" >"$sandbox/output" 2>&1; then exit 1; fi
 grep -q 'TTY' "$sandbox/output"
 mock_uid=1 run_test 1 root unchanged
@@ -136,15 +142,21 @@ arch=i386 run_test 1 amd64 unchanged
 sed -i 's/13/10/' "$sandbox/etc/os-release"
 run_test 1 Debian unchanged
 sed -i 's/10/13/' "$sandbox/etc/os-release"
-mkdir -p "$legacy" "$sandbox/etc/caddy/sites"
-run_test 1 migrate.sh unchanged
-rmdir "$legacy"
+mkdir -p "$sandbox/etc/caddy/sites"
+for name in aria2-onedrive aria2-onedrive-oneclick; do
+  mkdir "$sandbox/opt/$name"
+  run_test 1 migrate.sh unchanged
+  rmdir "$sandbox/opt/$name"
+  ln -s "$sandbox/missing" "$sandbox/etc/caddy/sites/$name.caddy"
+  run_test 1 migrate.sh unchanged
+  rm "$sandbox/etc/caddy/sites/$name.caddy"
+done
 ln -s "$sandbox/missing" "$base"
 run_test 1 upgrade.sh unchanged
 rm "$base"
-touch "$sandbox/etc/caddy/sites/aria2-onedrive-oneclick.caddy"
+touch "$sandbox/etc/caddy/sites/keepraw-download.caddy"
 run_test 1 '已存在' unchanged
-rm "$sandbox/etc/caddy/sites/aria2-onedrive-oneclick.caddy"
+rm "$sandbox/etc/caddy/sites/keepraw-download.caddy"
 echo 'custom.example.com {}' >"$sandbox/etc/caddy/Caddyfile"
 run_test 1 '不会改写' unchanged
 grep -Fxq 'custom.example.com {}' "$sandbox/etc/caddy/Caddyfile"
@@ -183,9 +195,13 @@ run_test 1 upgrade.sh unchanged
 mv "$base" "$sandbox/first"
 printf 'ID=ubuntu\nVERSION_ID=24.04\nVERSION_CODENAME=noble\n' >"$sandbox/etc/os-release"
 echo 'other.example.com {}' >"$sandbox/etc/caddy/sites/other.caddy"
-touch "$sandbox/legacy-container"
-run_test 1 '旧项目容器' unchanged
-mv "$sandbox/legacy-container" "$sandbox/published"
+for name in aria2-onedrive aria2-onedrive-oneclick keepraw-download; do
+  for label in "project=$name" "project.working_dir=$sandbox/opt/$name"; do
+    echo "label=com.docker.compose.$label" >"$sandbox/container"
+    run_test 1 "$name 相关容器" unchanged
+  done
+done
+mv "$sandbox/container" "$sandbox/published"
 run_test 1 Docker unchanged
 mv "$sandbox/published" "$sandbox/foreign"
 run_test 1 443 unchanged

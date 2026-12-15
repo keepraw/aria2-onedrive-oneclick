@@ -5,10 +5,11 @@ set -euo pipefail
 
 parent=/opt
 etc=/etc
-base=$parent/aria2-onedrive-oneclick
-legacy=$parent/aria2-onedrive
+project=keepraw-download
+base=$parent/$project
+old_projects=(aria2-onedrive aria2-onedrive-oneclick)
 caddy_dir=$etc/caddy
-repo=https://github.com/keepraw/aria2-onedrive-oneclick.git
+repo=https://github.com/keepraw/keepraw-download.git
 ops_commit=7c03128049afa53bcfafb4f114d33aad4ef769f8
 ops_sha256=eaeb8ec80de0083bda931606c8af8a53d4b37e4f9e616cd8942f7ed8e60b19b6
 
@@ -18,12 +19,16 @@ fail() {
 }
 
 check_paths() {
-  local site=$caddy_dir/sites/aria2-onedrive-oneclick.caddy
+  local name path site=$caddy_dir/sites/$project.caddy
   if [[ -e $base || -L $base ]]; then
     fail "$base 已存在，不覆盖。已部署或已迁移请按 DEPLOY.md 运行 bash upgrade.sh。首次安装中断或尚未迁移请先核对目录，见 DEPLOY.md。"
   fi
-  [[ ! -e $legacy && ! -L $legacy ]] ||
-    fail "发现 $legacy。请按 DEPLOY.md「从旧目录迁移」停机备份、克隆仓库并运行 bash migrate.sh。"
+  for name in "${old_projects[@]}"; do
+    for path in "$parent/$name" "$caddy_dir/sites/$name.caddy"; do
+      [[ ! -e $path && ! -L $path ]] ||
+        fail "发现 $path。请按 DEPLOY.md「从旧目录迁移」核对部署、停机备份并运行 bash migrate.sh。"
+    done
+  done
   [[ ! -e $site && ! -L $site ]] || fail "$site 已存在，请按 DEPLOY.md 检查原部署或恢复备份。"
 }
 
@@ -49,17 +54,20 @@ check_host() {
 }
 
 check_docker() {
-  local endpoint containers ports
+  local endpoint containers ports name label
   endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
   [[ $endpoint == unix:///var/run/docker.sock || $endpoint == unix:///run/docker.sock ]] ||
     fail "请使用本机 Docker 默认套接字。"
   [[ $(docker compose version --short) =~ ^v?([2-9]|[1-9][0-9]+)\. ]] ||
     fail "请先为已有的 Docker 安装 Compose v2 或更新的插件。"
-  containers=$(docker ps -aq --filter label=com.docker.compose.project=aria2-onedrive-oneclick) ||
-    fail "无法访问本机 Docker，请检查服务。"
-  [[ -z $containers ]] || fail "已有同名 Compose 项目的容器，请先按 DEPLOY.md 核对原部署。"
-  containers=$(docker ps -aq --filter "label=com.docker.compose.project.working_dir=$legacy")
-  [[ -z $containers ]] || fail "发现旧项目容器，请按 DEPLOY.md「从旧目录迁移」检查原部署和备份。"
+  # 分别按项目名和工作目录查询，任一匹配（含已停止的容器）都不能首次安装。
+  for name in "${old_projects[@]}" "$project"; do
+    for label in "project=$name" "project.working_dir=$parent/$name"; do
+      containers=$(docker ps -aq --filter "label=com.docker.compose.$label") ||
+        fail "无法访问本机 Docker，请检查服务。"
+      [[ -z $containers ]] || fail "发现 $name 相关容器（含已停止）。请按 DEPLOY.md 核对旧部署或迁移。"
+    done
+  done
   # 禁用 userland-proxy 时，已发布的端口可能不出现在 ss 中。
   ports=$(docker ps --format '{{.Ports}}')
   [[ ! $ports =~ :(80|443|8140|8141)'->' ]] || fail "Docker 已发布项目所需端口，请先排查冲突。"
@@ -149,7 +157,7 @@ main() {
   done
   if (( ${#missing[@]} )); then install_packages ca-certificates "${missing[@]}"; fi
 
-  stage=$(mktemp -d "$parent/.aria2-install.XXXXXXXX")
+  stage=$(mktemp -d "$parent/.keepraw-download-install.XXXXXXXX")
   trap 'rm -r -- "$stage"' EXIT
   GIT_TERMINAL_PROMPT=0 git clone --branch main --single-branch "$repo" "$stage/project"
   if (( init )); then initialize_host; fi
