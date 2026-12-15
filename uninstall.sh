@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd -- "$(dirname -- "$0")"
+cd -P -- "$(dirname -- "$0")"
 source ./lib.sh
 
 [[ $# == 0 ]] || fail "下线不会删除数据，请运行 bash uninstall.sh，不带参数。"
 require_project
 lock_project
+check_target down
 require_caddy
 check_compose
 update_site remove

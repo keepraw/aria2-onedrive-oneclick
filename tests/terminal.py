@@ -14,13 +14,18 @@ case, *command = sys.argv[1:]
 password = secrets.token_hex(16).encode() + b' $\\!#"'
 if case == "long":
     password = b"x" * 73
-answers = []
-if case == "install":
-    answers.append(("请输入公网完整域名", b"Dl.Example.com"))
-answers.extend([
-    ("请设置 WebUI 密码", password),
-    ("请再次输入 WebUI 密码", password + (b"x" if case == "mismatch" else b"")),
-])
+if case in ("choose", "invalid", "auth-error"):
+    answers = [("请输入上传用的 remote 名称", b"unknown" if case == "invalid" else b"disk")]
+else:
+    answers = []
+    if case in ("install", "config"):
+        answers.append(("请输入公网完整域名", b"Dl.Example.com"))
+    answers.extend([
+        ("请设置 WebUI 密码", password),
+        ("请再次输入 WebUI 密码", password + (b"x" if case == "mismatch" else b"")),
+    ])
+    if case == "config":
+        answers.append(("模拟 rclone config", b"cloud"))
 
 pid, fd = pty.fork()
 if pid == 0:
@@ -42,17 +47,19 @@ while True:
         os.write(fd, answers.pop(0)[1] + b"\n")
 _, status = os.waitpid(pid, 0)
 assert not answers, "missing tty prompts"
-success = case in ("install", "upgrade", "reset")
+success = case in ("install", "upgrade", "reset", "choose", "config")
 assert (status == 0) == success, "unexpected interactive exit status"
 env = Path(".env").read_bytes()
-site = Path(os.environ["work"], "caddy/sites/aria2-onedrive-oneclick.caddy")
+site = Path(os.environ["work"], "caddy/sites/keepraw-download.caddy")
 assert password not in output and password not in env
 assert not site.exists() or password not in site.read_bytes()
 for path in Path("data/webui").glob("site.*/*"):
     assert password not in path.read_bytes()
-if success:
+if case in ("choose", "invalid", "auth-error"):
+    assert b"disk:" in output.splitlines() and b"o:" in output.splitlines()
+elif success:
     hashed = re.search(rb"^WEBUI_PASSWORD_HASH='([^']+)'$", env, re.M)[1]
-    assert hashed in site.read_bytes()
+    assert hashed in site.read_bytes() and hashed not in output
     crypt = ctypes.CDLL("libcrypt.so.1").crypt
     crypt.restype = ctypes.c_char_p
     assert crypt(password, hashed) == hashed
