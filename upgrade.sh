@@ -14,7 +14,7 @@ if [[ $# == 0 ]]; then
   [[ -d data/downloads && -s $config/rclone.conf && -s $config/script.conf ]] ||
     fail "数据不完整，请先按 DEPLOY.md 安装、迁移或恢复。"
   read_remote
-  project_rclone listremotes 2>/dev/null | grep -Fx -- "$remote:" >/dev/null ||
-    fail "请检查 script.conf 所选的 remote 和项目 rclone.conf。"
+  list_remotes
+  check_remote
 fi
 start_project "${1:-}"

@@ -93,15 +93,26 @@ check_compose() {
 project_rclone() {
   local -a flags=()
   if [[ $1 == config ]]; then flags=(-it); fi
-  docker run --rm "${flags[@]}" --user "$(id -u):$(id -g)" \
+  docker run --rm "${flags[@]}" --log-driver none --user "$(id -u):$(id -g)" \
     -e RCLONE_CONFIG=/config/rclone.conf -v "$PWD/$config:/config" \
     rclone/rclone@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134 "$@"
 }
 
+list_remotes() {
+  remotes=$(project_rclone listremotes 2>/dev/null) || fail "无法启动 rclone 或读取项目配置。"
+}
+
 read_remote() {
+  [[ -f $config/script.conf && $(grep -c '^drive-name=' "$config/script.conf") == 1 ]] ||
+    fail "请检查 script.conf，应只有一行 drive-name。"
   remote=$(sed -n 's/^drive-name=//p' "$config/script.conf")
-  [[ -n $remote && $remote != *$'\n'* && $remote != *:* ]] ||
-    fail "请检查 script.conf 中的 drive-name。"
+}
+
+check_remote() {
+  if [[ -z $remote || $remote == *:* || $remote == *[[:cntrl:]]* ]] ||
+    ! grep -Fxq -- "$remote:" <<<"$remotes"; then
+    fail "所选 remote 不在项目 rclone.conf 中，请核对名称和 script.conf。"
+  fi
 }
 
 start_project() {
