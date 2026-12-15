@@ -1,103 +1,40 @@
 # Aria2 OneDrive One-Click
 
-A minimal Aria2 download box for Debian 13, designed for a single public browser UI and automatic OneDrive offload.
+## 这是什么
 
-- One WebUI: AriaNg at https://dl.557722.xyz through Caddy and Cloudflare
-- Download engine: P3TERX Aria2 Pro
-- HTTP/HTTPS/FTP, BitTorrent and magnet links
-- Automatic completion hook: rclone `move` to OneDrive
-- No 1Panel, Portainer, Homepage, JDownloader or separate rclone UI
-- One-line installer
+用 [AriaNg](https://github.com/mayswind/AriaNg) 管理 [Aria2 Pro](https://github.com/P3TERX/Aria2-Pro-Docker) 的 HTTP、HTTPS、FTP、种子和磁力链接下载。下载完成后，上游[上传脚本](https://github.com/P3TERX/aria2.conf/blob/master/upload.sh)调用 [rclone](https://rclone.org/) 把文件移到 OneDrive。传输成功的文件会从本地移除，失败的文件留在本地，脚本会重试。
 
-## Install
+公网安装时，`bash install.sh` 会询问域名并让你输入两次 WebUI 密码。打开安装完成时显示的 HTTPS 地址，在浏览器的登录框输入用户名 `admin` 和自己设置的密码。AriaNg 自动连接本站，无需填写 RPC 主机、端口或密钥。公网安装、旧版迁移和密码重置见 [DEPLOY.md](DEPLOY.md)。
 
-Run as root on a fresh Debian 13 VPS (amd64 or arm64):
+## 本地运行
+
+在装有 Docker、Compose 插件和 OpenSSL 的 Linux 主机上，进入新克隆的项目目录。请使用测试用的 OneDrive 账户，下面的准备步骤会验证远端并创建 `RemoteDownloads` 目录。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/main/install.sh | bash
+bash install.sh --prepare
+docker compose up -d
 ```
 
-The installer installs Docker if needed, creates a random RPC secret, detects and reuses the existing host rclone configuration (including a remote named `o`), validates the selected remote, then starts the containers. If no host rclone configuration exists, it guides the one-time Microsoft OAuth setup.
+`--prepare` 只准备本地测试，不设置公网域名、密码或 Caddy。直接打开 <http://127.0.0.1:8140> 时使用原版 AriaNg。仅此模式需手动选择 WebSocket，关闭 SSL，主机填 `127.0.0.1`，端口填 `8141`，路径填 `/jsonrpc`，在本机私下从 `.env` 读取 `ARIA2_RPC_SECRET` 填入密钥栏。请勿转发这两个端口。再次启动只需 `docker compose up -d`，停止用 `docker compose down`。
 
-For headless OAuth, rclone will print the exact `rclone authorize` command. Run it on a Windows PC with rclone installed, sign in to Microsoft, and paste the returned token JSON into the VPS prompt. No token is stored in this repository.
+## 测试
 
-## Cloudflare Tunnel (safe alongside Ghost or another web server)
-
-This deployment does **not** bind host TCP 80 or 443. It is designed to coexist with Ghost, Nginx, Apache, Caddy or another site already using those ports.
-
-1. In Cloudflare Zero Trust, create a Cloudflare Tunnel for this VPS.
-2. Add a published application route:
-   - Hostname: `dl.557722.xyz`
-   - Service: `http://caddy:8080`
-3. Copy the tunnel token.
-4. On the VPS, run:
+在装有 Bash、OpenSSL、Docker Compose、Caddy、jq、Python 3 和 libcrypt 的 Debian 或 Ubuntu 主机上运行以下命令。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/fix/cloudflare-tunnel-ghost-safe/enable-tunnel.sh | bash
+bash tests/deploy.sh
 ```
 
-Paste the token when prompted. It is stored in `/opt/aria2-onedrive/.env` with root-only permissions. Do not share it.
+测试用伪终端检查密码输入和 bcrypt 哈希，在临时目录解析两种端口配置、验证 Caddy 认证和路由，并模拟安装、迁移、升级、改密、回退和下线。无需 root、Docker 守护进程或真实凭据。
 
-The script requires an existing Aria2 installation and rclone config, validates the new Compose configuration before replacing the project files, and starts cloudflared. It does not change Ghost, the host reverse proxy, or host ports 80/443.
+另可用 Node.js 20 及以上版本和 [AriaNg 源码](https://github.com/mayswind/AriaNg/tree/1.3.15) 运行 `node tests/webui.mjs /path/to/AriaNg`。它加载上游设置和 RPC 服务，模拟浏览器存储与 WebSocket，检查首次连接、设置保留、密钥轮换和错误处理。真实 HTTPS 登录和 WSS 验收见部署文档。
 
-In AriaNg, configure RPC as WSS, host `dl.557722.xyz`, port `443`, path `/jsonrpc`, and use the existing RPC secret from `/opt/aria2-onedrive/.env`.
+## 配置
 
-Open only TCP+UDP 6888 for BitTorrent if required. Do not expose 6800 or 6880 publicly. The tunnel carries the browser UI and RPC over HTTPS/WebSocket.
+配置项见 [`.env.example`](.env.example)。安装时若缺少 `.env`，会自动创建。`DOMAIN` 和 `WEBUI_PASSWORD_HASH` 供宿主机 Caddy 使用，本地可留空。WebUI 密码只保存 bcrypt 哈希。首次准备会为留空的 `ARIA2_RPC_SECRET` 生成独立的随机密钥。日常升级保留两项凭据。`TZ` 默认为 `Asia/Shanghai`。默认关闭公网 BT 入站。
 
-## Automatic OneDrive upload
+首次准备依次查找 `data/config/rclone.conf` 和当前用户的宿主机配置。复用宿主机配置会复制整个文件，包含其中所有 remote 的凭据。优先选 `o`，否则选唯一的 remote，有多个时交互选择。没有配置时按提示授权 OneDrive。已有的 `data/config/script.conf` 决定上传账户和目录。请保护 `.env`、`data/` 和备份，避免公开完整的 Compose 配置、浏览器网络记录或授权过程。
 
-The upstream Aria2 Pro image has a built-in `SPECIAL_MODE=rclone` completion hook. This project configures it to upload to `onedrive:RemoteDownloads` using `rclone move`.
+## 部署
 
-- The source file is removed only after rclone reports successful transfer.
-- Failed transfers remain on the VPS.
-- The upstream upload hook retries failed transfers.
-- Aria2 downloads directly to the VPS; rclone uploads directly from VPS to OneDrive.
-
-The installer prefers the remote named `o` when present. Otherwise, it automatically selects the only configured remote, or asks you to choose when multiple remotes exist. It creates `RemoteDownloads` automatically.
-
-## Persistent data
-
-All persistent data is under `/opt/aria2-onedrive`:
-
-- `config/`: Aria2 state, rclone credentials, upload scripts and logs
-- `downloads/`: active and completed downloads awaiting upload
-- `.env`: random Aria2 RPC secret
-
-Protect this directory. It contains the Microsoft refresh token and RPC credential.
-
-## Management
-
-View status/logs:
-
-```bash
-cd /opt/aria2-onedrive
-docker compose ps
-docker compose logs -f aria2
-```
-
-Upgrade:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/main/upgrade.sh | bash
-```
-
-Uninstall containers but preserve data:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/main/uninstall.sh | bash
-```
-
-To also delete all downloads, configuration and OAuth credentials, run the downloaded uninstall script with `--purge` after reviewing it.
-
-## Limitations
-
-Aria2 supports direct HTTP/HTTPS/FTP URLs, BitTorrent and magnet links. It does not include JDownloader-style plugins for extracting links from every file-hosting website or handling arbitrary login/captcha workflows.
-
-## Upstream projects
-
-- [P3TERX/Aria2-Pro-Docker](https://github.com/P3TERX/Aria2-Pro-Docker) (MIT)
-- [P3TERX/aria2.conf](https://github.com/P3TERX/aria2.conf) (MIT; upload hook)
-- [AriaNg](https://github.com/mayswind/AriaNg)
-- [rclone](https://rclone.org/)
-
-This repository orchestrates upstream components and does not redistribute their source code.
+见 [DEPLOY.md](DEPLOY.md)

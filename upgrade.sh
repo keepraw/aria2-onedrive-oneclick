@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
-BASE="/opt/aria2-onedrive"
-cd "$BASE"
-if ! grep -q '^DOMAIN=' .env; then
-  printf '\nDOMAIN=dl.557722.xyz\n' >>.env
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+source ./lib.sh
+
+[[ $# == 0 || ( $# == 1 && ( $1 == --site-only || $1 == --reset-password ) ) ]] ||
+  fail "请运行 bash upgrade.sh [--site-only | --reset-password]。"
+require_project
+lock_project
+require_caddy
+check_compose
+read_webui "${1:-}"
+if [[ $# == 0 ]]; then
+  [[ -d data/downloads && -s $config/rclone.conf && -s $config/script.conf ]] ||
+    fail "数据不完整，请先按 DEPLOY.md 安装、迁移或恢复。"
+  read_remote
+  project_rclone listremotes 2>/dev/null | grep -Fx -- "$remote:" >/dev/null ||
+    fail "请检查 script.conf 所选的 remote 和项目 rclone.conf。"
 fi
-mkdir -p caddy-data caddy-config
-curl -fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/main/Caddyfile -o Caddyfile
-curl -fsSL https://raw.githubusercontent.com/keepraw/aria2-onedrive-oneclick/main/docker-compose.yml -o docker-compose.yml
-docker compose config --quiet
-docker compose pull
-docker compose up -d
-docker image prune -f
-echo "Upgrade complete. Data and rclone credentials were preserved."
+start_project "${1:-}"

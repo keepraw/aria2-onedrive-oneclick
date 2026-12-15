@@ -1,0 +1,61 @@
+"""Drive the real /dev/tty prompts without putting test passwords in argv or logs."""
+import ctypes
+import errno
+import os
+from pathlib import Path
+import pty
+import re
+import secrets
+import signal
+import sys
+
+
+case, *command = sys.argv[1:]
+password = secrets.token_hex(16).encode() + b' $\\!#"'
+if case == "long":
+    password = b"x" * 73
+answers = []
+if case == "install":
+    answers.append(("请输入公网完整域名", b"Dl.Example.com"))
+answers.extend([
+    ("请设置 WebUI 密码", password),
+    ("请再次输入 WebUI 密码", password + (b"x" if case == "mismatch" else b"")),
+])
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", *command])
+
+signal.alarm(45)
+output = b""
+while True:
+    try:
+        part = os.read(fd, 4096)
+    except OSError as error:
+        if error.errno != errno.EIO:
+            raise
+        break
+    if not part:
+        break
+    output += part
+    if answers and answers[0][0].encode() in output:
+        os.write(fd, answers.pop(0)[1] + b"\n")
+_, status = os.waitpid(pid, 0)
+assert not answers, "missing tty prompts"
+success = case in ("install", "upgrade", "reset")
+assert (status == 0) == success, "unexpected interactive exit status"
+env = Path(".env").read_bytes()
+site = Path(os.environ["work"], "caddy/sites/aria2-onedrive-oneclick.caddy")
+assert password not in output and password not in env
+assert not site.exists() or password not in site.read_bytes()
+for path in Path("data/webui").glob("site.*/*"):
+    assert password not in path.read_bytes()
+if success:
+    hashed = re.search(rb"^WEBUI_PASSWORD_HASH='([^']+)'$", env, re.M)[1]
+    assert hashed in site.read_bytes()
+    crypt = ctypes.CDLL("libcrypt.so.1").crypt
+    crypt.restype = ctypes.c_char_p
+    assert crypt(password, hashed) == hashed
+    assert b"https://dl.example.com/" in output and b"admin" in output
+with open(Path(os.environ["work"], "out"), "ab") as log:
+    log.write(output)
