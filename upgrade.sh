@@ -7,17 +7,14 @@ source ./lib.sh
   fail "请运行 bash upgrade.sh [--site-only | --reset-password]。"
 require_project
 lock_project
-check_old_projects upgrade
-check_target upgrade
 require_caddy
 check_data_paths
-check_compose
+[[ -d data/downloads && -s $config/rclone.conf && -s $config/script.conf && ! -e $config/aria2.conf ]] ||
+  fail "数据不完整或为旧版配置，请先按 DEPLOY.md 安装、迁移或恢复。"
+read_settings
+chmod 600 .env
 read_webui "${1:-}"
-if [[ $# == 0 ]]; then
-  [[ -d data/downloads && -s $config/rclone.conf && -s $config/script.conf ]] ||
-    fail "数据不完整，请先按 DEPLOY.md 安装、迁移或恢复。"
-  read_remote
-  list_remotes
-  check_remote
-fi
+read_remote
+list_remotes
+check_remote
 start_project "${1:-}"

@@ -1,33 +1,87 @@
 # keepraw-download
 
-用 AriaNg 网页管理 Aria2 下载，完成后自动移到 OneDrive。
+## 这是什么
 
-## 首次安装
+在浏览器里用 AriaNg 添加下载任务。服务器上的 aria2 下载完成后，rclone 会把文件移到 OneDrive 的 `/RemoteDownloads`，上传成功后移除本地文件。
 
-已有服务请看[升级](DEPLOY.md#升级)或[旧版迁移](DEPLOY.md#从旧目录迁移仅一次)，不要重复安装。
+服务由 systemd 管理，开机自动启动。**用 `dev` 等普通账号安装，下载和上传就以该账号运行**，无需 Docker 或 root 登录。Caddy 提供 HTTPS 和网页登录。
 
-在[支持的 Debian 或 Ubuntu 主机](DEPLOY.md#一条命令安装)上，将域名解析到服务器，放通 TCP 80 和 443。在 root 的 Bash 终端执行以下命令。
+> 已装过 Docker 版？请先[备份并停机迁移](DEPLOY.md#从-docker-版迁移)，不要在旧目录直接执行 `git pull`。已安装原生版请看[升级](DEPLOY.md#升级)。
 
-> [GitHub 仓库](https://github.com/keepraw/keepraw-download)改名后此命令才可用。改名前新地址可能返回 404，见[本地审阅与切换顺序](DEPLOY.md#仓库改名顺序)。
+### 首次安装
+
+1. 准备一台使用 systemd 的 Debian 12/13 或 Ubuntu 22.04/24.04/26.04 LTS 服务器，支持 amd64 和 arm64。
+2. 将域名解析到服务器，放通 TCP 80 和 443。`8140` 和 `8141` 仅供本机使用，不要对公网开放。
+3. 用有 `sudo` 权限的普通账号登录 Bash 终端。确认已安装 `curl`，直接执行下方命令。脚本会在安装软件、准备系统目录和管理服务时调用 `sudo`。
+
+> 如果当前账号已有 rclone 配置，一键安装会复制整份配置，包含所有远端凭据。只想授权一个账号时，请改用[手动安装](DEPLOY.md#手动安装)。
 
 ```bash
 (set -o pipefail && curl -fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh | bash)
 ```
 
-1. 输入域名和自设的 WebUI 密码。首次连接 OneDrive 时，按提示完成授权；有多个 rclone 远端时，选择要用的那个。
-2. 打开安装结束时显示的 HTTPS 地址，用 **`admin`** 和刚设置的密码登录。AriaNg 会自动连接，无需填写 RPC 参数。
+按提示输入域名、设置网页密码，选择已有远端或完成 OneDrive 授权。打开安装结束时显示的 HTTPS 地址，用 **`admin`** 和刚设置的密码登录。AriaNg 会自动连接，无需填写 RPC 密钥。
+
+建议先下载一个小文件，确认它出现在 OneDrive 的目标目录。要核对服务是否以 `dev` 运行，执行以下命令，查看 `User` 和 `ActiveState`。
+
+```bash
+systemctl show keepraw-download.service -p User -p ActiveState
+```
 
 ## 本地运行
 
-仅供开发测试，见[本地测试](DEPLOY.md#本地测试)。
+本地测试无需 `sudo`，也无需 OneDrive 账号。请在已安装 aria2、rclone、jq、OpenSSL、curl、Caddy 和 unzip 的 Linux 主机上，使用**新克隆的测试目录**。下方命令用本地目录模拟远端。
+
+在第一个终端准备配置并启动 aria2。
+
+```bash
+mkdir -p data/config data/test-remote
+printf '[test]\ntype = alias\nremote = %s/data/test-remote\n' "$PWD" >data/config/rclone.conf
+bash install.sh --prepare
+bash run.sh
+```
+
+在第二个终端进入同一目录，启动 AriaNg。
+
+```bash
+bash run.sh --webui
+```
+
+打开 <http://127.0.0.1:8140>，按下表配置本地连接。公网安装会自动完成这一步。
+
+| AriaNg 设置 | 本地测试值 |
+| --- | --- |
+| 协议 | WebSocket，关闭 SSL |
+| 主机和端口 | `127.0.0.1` 和 `8141` |
+| 路径 | `/jsonrpc` |
+| 密钥 | 项目 `.env` 中的 `ARIA2_RPC_SECRET` |
+
+添加一个 HTTP 下载任务，完成后检查 `data/test-remote/RemoteDownloads/`。在两个终端中分别按 Ctrl+C 停止。再次启动只需运行两条 `run.sh` 命令。
+
+本地模式没有网页登录和 systemd 沙箱，仅适合在可信主机上测试。不要对公网转发端口。
 
 ## 测试
 
-在仓库运行 `bash tests/deploy.sh`。测试依赖和 AriaNg 测试见[离线测试](DEPLOY.md#离线测试)。
+使用普通账号运行。除本地运行依赖外，还需 acl、iproute2、systemd-analyze、Python 3 和 libcrypt。
+
+```bash
+bash tests/deploy.sh
+python3 tests/native.py
+```
+
+- 部署测试在临时目录中验证安装、迁移、登录、升级和失败回退，不会调用真实 `sudo` 或修改系统服务。
+- 原生测试需要本机端口 `8141` 空闲，使用真实的 aria2c 和 rclone 验证下载、上传、文件路径检查及失败时保留本地文件。
+- 网页启动测试需要 Node.js 20+ 和 [AriaNg 1.3.15 源码](https://github.com/mayswind/AriaNg/tree/1.3.15)。运行 `node tests/webui.mjs /path/to/AriaNg`。
 
 ## 配置
 
-下载完成后，Aria2 容器调用 `rclone move` 上传到选定的远端，默认目录为 `/RemoteDownloads`。只有一个远端时自动使用，有多个时会询问。选择会写入 `data/config/script.conf`，升级时沿用。其他 rclone 进程不参与。详见[选择或更换远端](DEPLOY.md#选择或更换远端)和[环境变量](.env.example)。
+| 文件 | 用途 |
+| --- | --- |
+| [`.env`](.env.example) | 域名、网页密码哈希、RPC 密钥、时区和 BT 入站开关 |
+| `data/config/rclone.conf` | 项目专用的远端凭据和授权令牌 |
+| `data/config/script.conf` | `drive-name` 指定远端，`drive-dir` 指定目标目录 |
+
+请妥善保管这些文件。更换远端、排查上传失败或启用 BT 入站，请看[验收与运维](DEPLOY.md#验收与运维)。
 
 ## 部署
 

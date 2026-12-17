@@ -8,19 +8,22 @@ cd -P -- "$(dirname -- "$0")"
 source ./lib.sh
 
 [[ $# == 0 || ( $# == 1 && $1 == --prepare ) ]] || fail "请运行 bash install.sh [--prepare]。"
+require_user
 for name in "${old_projects[@]}"; do
   [[ $PWD != "$parent/$name" ]] || fail "请勿在旧目录安装，请按 DEPLOY.md 迁移到 $base。"
 done
-if [[ $# == 0 || $PWD == "$base" ]]; then require_project; fi
 lock_project
-if [[ $PWD == "$base" ]]; then
-  check_old_projects install
-  check_target new
+if [[ $# == 0 ]]; then
+  require_project
+  require_caddy
 fi
+if [[ $PWD == "$base" ]]; then check_target new; fi
+for cmd in aria2c rclone curl jq openssl; do
+  command -v "$cmd" >/dev/null || fail "请先安装 $cmd。"
+done
 check_data_paths
-[[ ! -e $config/aria2.conf && ! -e $config/aria2.session ]] ||
+[[ ! -e $config/aria2.conf && ! -e $config/native.conf && ! -e $config/aria2.session ]] ||
   fail "已有 Aria2 状态，请用 upgrade.sh，避免重新初始化。"
-if [[ $# == 0 ]]; then require_caddy; fi
 if [[ ! -e .env && ! -L .env ]]; then install -m 600 .env.example .env; fi
 [[ -f .env && ! -L .env ]] || fail "请检查项目 .env 文件。"
 chmod 600 .env
@@ -36,17 +39,17 @@ if grep -qx 'ARIA2_RPC_SECRET=' .env; then
   openssl rand -hex 32 >>"$tmp"
   mv -T "$tmp" .env
 fi
-check_compose
+read_settings
 mkdir -p "$config" data/downloads
 chmod 700 data "$config" data/downloads
 
-# 只在缺少项目配置时复制一份。宿主机没有 rclone 时也能找到旧版配置。
+# 只在缺少项目配置时复制一份。保留旧版配置路径兼容性。
 host_rclone_config() {
   local file
   if [[ -n ${RCLONE_CONFIG:-} ]]; then
     printf '%s\n' "$RCLONE_CONFIG"
-  elif command -v rclone >/dev/null; then
-    rclone config file 2>/dev/null | tail -n 1
+  elif file=$(rclone config file 2>/dev/null | tail -n 1) && [[ -s $file ]]; then
+    printf '%s\n' "$file"
   else
     for file in "${XDG_CONFIG_HOME:-$HOME/.config}/rclone/rclone.conf" "$HOME/.config/rclone/rclone.conf" "$HOME/.rclone.conf"; do
       if [[ -f $file ]]; then printf '%s\n' "$file"; break; fi
@@ -94,21 +97,7 @@ check_remote
 project_rclone lsd -- "$remote:" >/dev/null 2>&1 || fail "无法访问所选 remote，请检查授权。"
 if [[ ! -e $config/script.conf ]]; then
   project_rclone mkdir -- "$remote:RemoteDownloads" >/dev/null 2>&1 || fail "创建远端目录失败。"
-  cat >"$config/script.conf" <<EOF
-drive-name=$remote
-drive-dir=/RemoteDownloads
-delete-empty-dir=true
-delete-dot-aria2=true
-delete-dot-torrent=true
-EOF
+  printf 'drive-name=%s\ndrive-dir=/RemoteDownloads\n' "$remote" >"$config/script.conf"
 fi
-if [[ ! -e $config/rclone.env ]]; then
-  cat >"$config/rclone.env" <<'EOF'
-RCLONE_CONFIG=/config/rclone.conf
-RCLONE_TRANSFERS=2
-RCLONE_RETRIES=3
-RCLONE_RETRIES_SLEEP=10s
-EOF
-fi
-chmod 600 "$config/script.conf" "$config/rclone.env"
+chmod 600 "$config/script.conf"
 if [[ $# == 0 ]]; then start_project "$@"; fi
