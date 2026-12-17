@@ -6,7 +6,7 @@
 
 服务由 systemd 管理，开机自动启动。**用 `dev` 等普通账号安装，下载和上传就以该账号运行**，无需 Docker 或 root 登录。Caddy 提供 HTTPS 和网页登录。
 
-> 已装过 Docker 版？请先[备份并停机迁移](DEPLOY.md#从-docker-版迁移)，不要在旧目录直接执行 `git pull`。已安装原生版请看[升级](DEPLOY.md#升级)。
+> 已安装请看[升级](DEPLOY.md#升级)。
 
 ### 首次安装
 
