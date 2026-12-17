@@ -134,16 +134,26 @@ read_webui() {
 }
 
 prompt_password() {
-  local LC_ALL=C
+  local LC_ALL=C.UTF-8
   local +x password confirmation
-  IFS= read -rs -p "请设置 WebUI 密码（用户 admin，12–72 字节）：" password </dev/tty 2>/dev/tty ||
-    fail "无法读取终端。无人值守安装请预先填写 .env 的 WEBUI_PASSWORD_HASH。"
-  printf '\n' >/dev/tty
-  IFS= read -rs -p "请再次输入 WebUI 密码：" confirmation </dev/tty 2>/dev/tty || fail "无法读取密码确认。"
-  printf '\n' >/dev/tty
-  [[ $password == "$confirmation" ]] || fail "两次密码不一致。"
-  [[ ${#password} -ge 12 && ${#password} -le 72 && $password == *[![:space:]]* && $password != *[[:cntrl:]]* ]] ||
-    fail "WebUI 密码需为 12–72 字节，不能全为空白或含控制字符。"
+  while true; do
+    IFS= read -rs -p "请设置 WebUI 密码（用户 admin，至少 9 个字符，最多 72 字节）：" password </dev/tty 2>/dev/tty ||
+      fail "无法读取终端。无人值守安装请预先填写 .env 的 WEBUI_PASSWORD_HASH。"
+    printf '\n' >/dev/tty
+    # 下限按字符计，bcrypt 的上限按字节计。
+    if [[ ${#password} -lt 9 ]]; then
+      echo "密码至少需要 9 个字符，请重新输入。" >/dev/tty
+    elif [[ $(printf '%s' "$password" | wc -c) -gt 72 ]]; then
+      echo "密码不能超过 72 字节，请重新输入。" >/dev/tty
+    elif [[ $password != *[![:space:]]* || $password == *[[:cntrl:]]* ]]; then
+      echo "密码不能全为空白或含控制字符，请重新输入。" >/dev/tty
+    else
+      IFS= read -rs -p "请再次输入 WebUI 密码：" confirmation </dev/tty 2>/dev/tty || fail "无法读取密码确认。"
+      printf '\n' >/dev/tty
+      [[ $password == "$confirmation" ]] && break
+      echo "两次密码不一致，请重新输入。" >/dev/tty
+    fi
+  done
   webui_hash=$(printf '%s\n' "$password" | caddy hash-password --algorithm bcrypt) || fail "生成密码哈希失败。"
 }
 
