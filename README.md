@@ -28,6 +28,32 @@
 systemctl show keepraw-download.service -p User -p ActiveState
 ```
 
+## OpenClaw 接入 MCP（可选）
+
+同一台服务器上的 OpenClaw 可以通过第三方 [aria2-mcp](https://github.com/iavjkae/aria2-mcp) 添加下载、查询进度、暂停和恢复任务。OpenClaw 可用任意普通账号运行，无需 sudo，也无需新增端口。
+
+1. 确认 OpenClaw 能运行 Node.js 20+ 和 `npx`。请管理员从 `/opt/keepraw-download/.env` 中只取出 `ARIA2_RPC_SECRET=值` 这一行，添加到 OpenClaw 运行账号的 `~/.openclaw/.env` 中。该密钥可管理全部下载任务，只交给可信客户端。
+2. 将以下配置合并到该账号的 `~/.openclaw/openclaw.json`。已有 `mcp.servers` 时，只添加其中的 `aria2` 条目。
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "aria2": {
+        "command": "npx",
+        "args": ["-y", "github:iavjkae/aria2-mcp"],
+        "env": {
+          "ARIA2_RPC_URL": "http://127.0.0.1:8141/jsonrpc",
+          "ARIA2_RPC_SECRET": "${ARIA2_RPC_SECRET}"
+        }
+      }
+    }
+  }
+}
+```
+
+3. 重启 OpenClaw Gateway 后，用该账号执行 `openclaw mcp doctor aria2 --probe` 检查工具列表。再对 OpenClaw 说「用 aria2 查询当前下载任务」，确认能连上下载服务。
+
 ## 本地运行
 
 请用普通账号进行本地测试，无需 `sudo` 或 OneDrive 账号。请在已安装 aria2、rclone、jq、OpenSSL、curl、Caddy 和 unzip 的 Linux 主机上，使用**新克隆的测试目录**。下方命令用本地目录模拟远端。
