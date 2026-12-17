@@ -20,7 +20,13 @@
 (set -o pipefail && curl -fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh | bash)
 ```
 
-按提示输入域名、设置网页密码，选择已有远端或完成 OneDrive 授权。打开安装结束时显示的 HTTPS 地址，用 **`admin`** 和刚设置的密码登录。AriaNg 会自动连接，无需填写 RPC 密钥。
+按提示输入域名、设置网页密码（至少 9 个字符，最多 72 字节），选择已有远端或完成 OneDrive 授权。打开安装结束时显示的 HTTPS 地址，用 **`admin`** 和刚设置的密码登录。AriaNg 会自动连接，无需填写 RPC 密钥。
+
+密码输错可直接重试。如果在输入域名或密码时退出，用 root 执行以下命令更新脚本并继续首次安装，无需删除目录。
+
+```bash
+cd /opt/keepraw-download && git pull --ff-only && bash install.sh
+```
 
 建议先下载一个小文件，确认它出现在 OneDrive 的目标目录。执行以下命令，确认新服务显示 `User=root` 和 `ActiveState=active`。
 

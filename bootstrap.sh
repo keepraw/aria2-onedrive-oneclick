@@ -19,7 +19,13 @@ fail() {
 check_paths() {
   local name path site=$caddy_dir/sites/$project.caddy
   if [[ -e $base || -L $base ]]; then
-    fail "$base 已存在，不覆盖。已部署或已迁移请按 DEPLOY.md 运行 bash upgrade.sh。首次安装中断或尚未迁移请先核对目录，见 DEPLOY.md。"
+    if [[ -d $base && ! -L $base && -O $base && -d $base/.git && -f $base/install.sh && -f $base/.env &&
+          ! -e $base/data && ! -e $site && ! -e $etc/systemd/system/$project.service ]]; then
+      fail "若上次在输入域名或密码时中断，请在原目录更新脚本并继续首次安装，无需删除目录：
+cd $base && git pull --ff-only && bash install.sh"
+    fi
+    fail "$base 已存在，不覆盖。请按 DEPLOY.md 核对安装状态。已部署的原生版可在备份后执行：
+cd $base && bash upgrade.sh"
   fi
   for name in "${old_projects[@]}"; do
     for path in "$parent/$name" "$caddy_dir/sites/$name.caddy"; do

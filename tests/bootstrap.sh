@@ -163,6 +163,9 @@ run_test 1 443 unchanged
 mv "$sandbox/foreign" "$sandbox/interrupt"
 run_test 29
 printf 'clone\ninstall\n' | cmp - "$sandbox/calls"
+run_test 1 "cd $base && git pull --ff-only && bash install.sh" unchanged
+if grep -q upgrade.sh "$sandbox/output"; then exit 1; fi
+mkdir "$base/data"
 run_test 1 upgrade.sh unchanged
 grep -Fxq keep "$base/.env"
 grep -Fxq 'other.example.com {}' "$sandbox/etc/caddy/sites/other.caddy"

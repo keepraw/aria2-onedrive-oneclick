@@ -34,11 +34,11 @@
 ```
 
 1. 脚本检查项目目录、站点和端口，通过 apt 补齐工具，克隆 `main`。全新服务器只在本次新装的 Caddy 仍使用默认欢迎页时初始化主配置。已有 Caddy 2 必须由 systemd 管理，主配置仅含 `import sites/*.caddy`。不要为本项目单独安装 Docker。若发行版没有 Caddy 包，先按 [Caddy 官方说明](https://caddyserver.com/docs/install#debian-ubuntu-raspbian) 安装，按上述规范准备好主配置和 sites 目录再运行。
-2. 输入域名和两次 WebUI 密码（12–72 字节）。安装器自动生成 RPC 密钥。已有 rclone 远端只有一个时直接使用，有多个时按提示输入名称。没有远端时按 `n` 新建 OneDrive 远端，按提示授权、保存并用 `q` 退出。
+2. 输入域名和两次 WebUI 密码（至少 9 个字符，最多 72 字节）。密码不符合要求或两次输入不一致时，只需重新输入密码。安装器自动生成 RPC 密钥。已有 rclone 远端只有一个时直接使用，有多个时按提示输入名称。没有远端时按 `n` 新建 OneDrive 远端，按提示授权、保存并用 `q` 退出。
 3. 脚本验证远端、创建 `RemoteDownloads`，下载并校验 [AriaNg 1.3.15](https://github.com/mayswind/AriaNg/releases/tag/1.3.15) 压缩包。安装和启动 systemd 服务，确认 RPC 认证成功后才发布 Caddy 站点。服务开机自动启动，注销 SSH 不影响运行。
 4. 打开安装后显示的 HTTPS 地址，用 `admin` 和刚设置的密码登录。允许浏览器使用站点存储。AriaNg 通过同域 `wss://域名/jsonrpc` 连接，密钥在内存中使用，网页内无需填写。
 
-中断后不要覆盖原目录。确认属于本次克隆且没有服务、站点、aria2 配置或会话时，进入目录重试 `bash install.sh`。已有完整原生数据时用 `bash upgrade.sh`。站点更新失败时检查原站点和服务状态，首次部署失败可能需要重新输入域名及密码。
+中断后保留原目录。确认属于本次克隆且没有服务、站点、aria2 配置或会话时，执行 `cd /opt/keepraw-download && git pull --ff-only && bash install.sh` 更新脚本并继续首次安装。已有完整原生数据时按[升级](#升级)操作。站点更新失败时检查原站点和服务状态，首次部署失败可能需要重新输入域名及密码。
 
 ### 手动安装
 
