@@ -4,7 +4,7 @@ set -euo pipefail
 cd -P -- "$(dirname -- "$0")"
 source ./lib.sh
 
-[[ $# -le 1 ]] || fail "请运行 bash migrate.sh [aria2-onedrive | aria2-onedrive-oneclick]。"
+[[ $# -le 1 ]] || fail "请运行 bash migrate.sh [keepraw-download-docker | aria2-onedrive | aria2-onedrive-oneclick]。"
 require_project
 lock_project
 [[ ! -e .env && ! -L .env && ! -e data && ! -L data ]] ||
@@ -14,19 +14,18 @@ lock_project
 source_dir=''
 for name in "${old_projects[@]}"; do
   if [[ $# == 0 || $1 == "$name" ]] && [[ -e $parent/$name || -L $parent/$name ]]; then
-    [[ -z $source_dir ]] || fail "发现两个旧目录。请核实数据来源，指定 bash migrate.sh aria2-onedrive 或 bash migrate.sh aria2-onedrive-oneclick。"
+    [[ -z $source_dir ]] || fail "发现两个旧目录。请核实数据来源并指定 bash migrate.sh 旧目录名。"
     source_dir=$parent/$name
   fi
 done
 [[ -d $source_dir && ! -L $source_dir ]] ||
-  fail "请检查迁移来源，只支持 $parent/aria2-onedrive 或 $parent/aria2-onedrive-oneclick 的真实目录。"
+  fail "请检查迁移来源，请使用 DEPLOY.md 中的真实目录。"
 exec 8<"$source_dir"
 flock -n 8 || fail "旧目录已有管理脚本正在运行。"
-check_old_projects migrate
-check_target new
+check_target migrate
 
 src=$source_dir
-if [[ $source_dir == "$parent/aria2-onedrive-oneclick" ]]; then src=$source_dir/data; fi
+if [[ $source_dir != "$parent/aria2-onedrive" ]]; then src=$source_dir/data; fi
 for path in "$src" "$src/config" "$src/downloads"; do
   [[ -d $path && ! -L $path ]] || fail "请检查旧目录 $path，不能使用软链接。"
 done
@@ -41,23 +40,30 @@ stage=$(mktemp -d .migration.XXXXXXXX)
 trap 'rm -r -- "$stage"' EXIT
 install -m 600 "$source_dir/.env" "$stage/.env"
 mkdir "$stage/data"
-if [[ $src == "$source_dir" ]]; then
-  cp -a "$src/config" "$src/downloads" "$stage/data/"
-  # 仅最早的安装器会额外写入这份日志。上游钩子已输出到标准输出。
-  sed -i '\|^upload-log=/config/upload\.log$|d' "$stage/data/config/script.conf"
-else
-  # webui/ 含旧密钥副本，旧站点回退仍需原件。新站点由 upgrade.sh 生成。
-  shopt -s dotglob
-  for path in "$src"/*; do
-    if [[ $path != "$src/webui" ]]; then cp -a -- "$path" "$stage/data/"; fi
-  done
+# 不导入旧镜像中的程序、入口、RPC 配置或任意可执行钩子。
+special=$(find "$src/downloads" ! -type f ! -type d -print -quit)
+if [[ -n $special ]]; then
+  fail "下载目录含链接或特殊文件，拒绝迁移。"
 fi
-chmod 700 "$stage"/data/{config,downloads}
-chmod 600 "$stage"/data/config/{rclone.conf,script.conf}
+mkdir "$stage/data/config"
+install -m 600 "$src/config/"{rclone.conf,script.conf} "$stage/data/config/"
+sed -i '\|^upload-log=/config/upload\.log$|d' "$stage/data/config/script.conf"
+if grep -Fxq 'COMPOSE_FILE=compose.yaml:compose.bt.yaml' "$stage/.env"; then
+  sed -i 's/^COMPOSE_FILE=.*/BT_ENABLED=true/' "$stage/.env"
+fi
+if [[ -f $src/config/aria2.session ]]; then
+  # 只重写容器内的下载路径，不碰 URL 中的 /downloads。
+  sed -E "s|^([[:blank:]]*(dir=)?)/downloads(/.*)?$|\\1$base/data/downloads\\3|" \
+    "$src/config/aria2.session" >"$stage/data/config/aria2.session"
+  if grep -Eq '^[[:blank:]]+(on-[a-z-]+=|out=/)|^(/config/|[[:blank:]]+dir=/config)' "$stage/data/config/aria2.session"; then
+    fail "旧会话引用钩子或特殊路径，请先核对旧版任务。"
+  fi
+fi
+cp -a --no-preserve=ownership -- "$src/downloads" "$stage/data/"
+chmod 700 "$stage/data/downloads"
 
 # 大文件复制期间可能有人重启旧项目或写入目标。拒绝覆盖，包括空目录。
-check_old_projects migrate
-check_target new
+check_target migrate
 mv -nT "$stage/data" data
 [[ ! -e $stage/data ]] || fail "目标 data 已出现，未覆盖。"
 if ! mv -nT "$stage/.env" .env || [[ -e $stage/.env ]]; then

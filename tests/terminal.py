@@ -53,8 +53,9 @@ env = Path(".env").read_bytes()
 site = Path(os.environ["work"], "caddy/sites/keepraw-download.caddy")
 assert password not in output and password not in env
 assert not site.exists() or password not in site.read_bytes()
-for path in Path("data/webui").glob("site.*/*"):
-    assert password not in path.read_bytes()
+for path in Path("data/webui").glob("site.*/**/*"):
+    if path.is_file():
+        assert password not in path.read_bytes()
 if case in ("choose", "invalid", "auth-error"):
     assert b"disk:" in output.splitlines() and b"o:" in output.splitlines()
 elif success:

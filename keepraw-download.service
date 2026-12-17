@@ -1,0 +1,33 @@
+# Managed by keepraw-download (native)
+[Unit]
+Description=Keepraw Download (aria2 and rclone)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dev
+WorkingDirectory=/opt/keepraw-download
+ExecStart=/bin/bash /opt/keepraw-download/run.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/keepraw-download/data/config /opt/keepraw-download/data/downloads
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+SocketBindDeny=ipv4:tcp:6888
+SocketBindDeny=ipv4:udp:6888
+MemoryMax=1800M
+CPUQuota=150%
+
+[Install]
+WantedBy=multi-user.target
