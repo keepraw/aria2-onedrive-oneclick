@@ -36,6 +36,14 @@ for path in "$src"/config/{rclone.env,aria2.conf,aria2.session}; do
   [[ ! -L $path ]] || fail "请检查 $path，不能使用软链接。"
 done
 
+# root 只从管理员准备的停机副本恢复，不能直接信任其他用户的可写配置。
+if (( EUID == 0 )); then
+  paths=("$source_dir" "$source_dir/.env" "$src" "$src/config" "$src"/config/{rclone.conf,script.conf})
+  if [[ -e $src/config/aria2.session ]]; then paths+=("$src/config/aria2.session"); fi
+  unsafe=$(find "${paths[@]}" -maxdepth 0 \( ! -uid 0 -o -perm /022 \) -print -quit)
+  [[ -z $unsafe ]] || fail "请按 DEPLOY.md 准备由 root 持有且其他账号不可写的备份副本。"
+fi
+
 stage=$(mktemp -d .migration.XXXXXXXX)
 trap 'rm -r -- "$stage"' EXIT
 install -m 600 "$source_dir/.env" "$stage/.env"
@@ -59,7 +67,8 @@ if [[ -f $src/config/aria2.session ]]; then
     fail "旧会话引用钩子或特殊路径，请先核对旧版任务。"
   fi
 fi
-cp -a --no-preserve=ownership -- "$src/downloads" "$stage/data/"
+# 保留下载时间和内容，不继承旧文件的属主、特殊权限或扩展属性。
+cp -R --preserve=timestamps --no-preserve=mode -- "$src/downloads" "$stage/data/"
 chmod 700 "$stage/data/downloads"
 
 # 大文件复制期间可能有人重启旧项目或写入目标。拒绝覆盖，包括空目录。

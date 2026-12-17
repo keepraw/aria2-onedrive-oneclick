@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 在临时目录中真实解析 Caddy 和 systemd 配置，模拟提权、服务管理和云端。
 set -euo pipefail
+umask 022
 cd -- "$(dirname -- "$0")/.."
 for file in *.sh tests/*.sh; do bash -n "$file"; done
 tests=$PWD/tests
@@ -31,13 +32,17 @@ cat >"$work/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 case $1 in
-  -u) [[ $3 == test && $4 == -r && -r $5 ]] ;;
+  runuser) exec "$@" ;;
   cp|mv|cmp|rm|mktemp|test|install|head|awk)
     [[ $* == *"$work/"* && $* != *'/etc/'* ]]
     exec "$@" ;;
   caddy|systemctl) exec "$@" ;;
   *) exit 1 ;;
 esac
+EOF
+cat >"$work/bin/runuser" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == "-u $(id -gn) -- test -r $work/opt/keepraw-download/data/webui/"* && -r $6 ]]
 EOF
 cat >"$work/bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -170,6 +175,7 @@ printf 'drive-name=disk\ndrive-dir=/My Files\nupload-log=/config/upload.log\n' >
 echo 'RCLONE_TRANSFERS=1' >"$old/config/rclone.env"
 echo session >"$old/config/aria2.session"
 echo partial >"$old/downloads/.file.aria2"
+chmod 4755 "$old/downloads/.file.aria2"
 for blocker in conflict listener published; do
   touch "$work/$blocker"
   expect_failure migrate.sh
@@ -204,6 +210,7 @@ diff -q <(grep -vE '^(DOMAIN|WEBUI_PASSWORD_HASH)=' .env) <(grep -v '^DOMAIN=' "
 for path in config/{rclone.conf,aria2.session} downloads/.file.aria2; do
   cmp "$old/$path" "data/$path"
 done
+[[ ! -u data/downloads/.file.aria2 && -u $old/downloads/.file.aria2 ]]
 grep -qx 'upload-log=/config/upload.log' "$old/config/script.conf"
 head -n 2 "$old/config/script.conf" | cmp - data/config/script.conf
 [[ ! -e evaluated && $(head -n 1 "$site") == '# Managed by keepraw-download (native)' ]]
@@ -480,4 +487,17 @@ rm "$source_dir/data/downloads/link"
 bash migrate.sh keepraw-download-docker >>"$work/out"
 cmp "$source_dir/data/config/rclone.conf" data/config/rclone.conf
 [[ ! -e $unit && ! -e $site ]]
+# 只在临时副本模拟 root 身份。即便测试机装有 sudo，以下步骤也不得调用。
+# shellcheck disable=SC2016
+sed -i 's/\bEUID\b/0/g;s/$(id -un)/root/g' lib.sh
+cat >"$work/bin/sudo" <<'EOF'
+#!/bin/bash
+touch "$work/sudo-called"
+exit 1
+EOF
+bash upgrade.sh >>"$work/out" 2>&1
+grep -Fxq User=root "$unit"
+assert_assets
+bash uninstall.sh >>"$work/out" 2>&1
+[[ ! -e $work/sudo-called && ! -e $unit && ! -e $site ]]
 echo "离线部署测试通过。"
