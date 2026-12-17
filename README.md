@@ -4,7 +4,7 @@
 
 在浏览器里用 AriaNg 添加下载任务。服务器上的 aria2 下载完成后，rclone 会把文件移到 OneDrive 的 `/RemoteDownloads`，上传成功后移除本地文件。
 
-服务由 systemd 管理，开机自动启动。**用 `dev` 等普通账号安装，下载和上传就以该账号运行**，无需 Docker 或 root 登录。Caddy 提供 HTTPS 和网页登录。
+**首次安装请用 root。** 下载和上传由 systemd 以 root 身份运行，开机自动启动。无需 Docker 或 `sudo`。Caddy 提供 HTTPS 和网页登录。
 
 > 已安装请看[升级](DEPLOY.md#升级)。
 
@@ -12,9 +12,9 @@
 
 1. 准备一台使用 systemd 的 Debian 12/13 或 Ubuntu 22.04/24.04/26.04 LTS 服务器，支持 amd64 和 arm64。
 2. 将域名解析到服务器，放通 TCP 80 和 443。`8140` 和 `8141` 仅供本机使用，不要对公网开放。
-3. 用有 `sudo` 权限的普通账号登录 Bash 终端。确认已安装 `curl`，直接执行下方命令。脚本会在安装软件、准备系统目录和管理服务时调用 `sudo`。
+3. 打开服务器的 root 交互终端。若当前使用普通账号且有 root 密码，先单独执行 `su -`。确认 `id -u` 输出 `0` 且已安装 `curl`，再执行下方命令。
 
-> 如果当前账号已有 rclone 配置，一键安装会复制整份配置，包含所有远端凭据。只想授权一个账号时，请改用[手动安装](DEPLOY.md#手动安装)。
+> 一键安装会复制 root 的整份 rclone 配置（如有），包含所有远端凭据。它不会自动使用其他账号的 OneDrive 授权。只想授权一个账号时，请用[手动安装](DEPLOY.md#手动安装)。
 
 ```bash
 (set -o pipefail && curl -fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh | bash)
@@ -22,7 +22,7 @@
 
 按提示输入域名、设置网页密码，选择已有远端或完成 OneDrive 授权。打开安装结束时显示的 HTTPS 地址，用 **`admin`** 和刚设置的密码登录。AriaNg 会自动连接，无需填写 RPC 密钥。
 
-建议先下载一个小文件，确认它出现在 OneDrive 的目标目录。要核对服务是否以 `dev` 运行，执行以下命令，查看 `User` 和 `ActiveState`。
+建议先下载一个小文件，确认它出现在 OneDrive 的目标目录。执行以下命令，确认新服务显示 `User=root` 和 `ActiveState=active`。
 
 ```bash
 systemctl show keepraw-download.service -p User -p ActiveState
@@ -30,7 +30,7 @@ systemctl show keepraw-download.service -p User -p ActiveState
 
 ## 本地运行
 
-本地测试无需 `sudo`，也无需 OneDrive 账号。请在已安装 aria2、rclone、jq、OpenSSL、curl、Caddy 和 unzip 的 Linux 主机上，使用**新克隆的测试目录**。下方命令用本地目录模拟远端。
+请用普通账号进行本地测试，无需 `sudo` 或 OneDrive 账号。请在已安装 aria2、rclone、jq、OpenSSL、curl、Caddy 和 unzip 的 Linux 主机上，使用**新克隆的测试目录**。下方命令用本地目录模拟远端。
 
 在第一个终端准备配置并启动 aria2。
 

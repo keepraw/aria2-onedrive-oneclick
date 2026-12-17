@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=dev
+User=root
 WorkingDirectory=/opt/keepraw-download
 ExecStart=/bin/bash /opt/keepraw-download/run.sh
 Restart=on-failure

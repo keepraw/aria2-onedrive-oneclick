@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 用独立命令白名单模拟全新主机。验证脚本本身及 git、安装入口均无提权。
+# 用独立命令白名单模拟 root 在新主机安装，白名单中没有 sudo。
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 sandbox=$(mktemp -d)
@@ -22,9 +22,9 @@ VERSION_CODENAME=trixie
 EOF
 # shellcheck disable=SC2016
 sed -e "s|^parent=.*|parent=$sandbox/opt|" -e "s|^etc=.*|etc=$sandbox/etc|" \
-  -e "s|/run/systemd/system|$sandbox/systemd|" -e 's/ EUID != 0/ mock_uid != 0/' \
+  -e "s|/run/systemd/system|$sandbox/systemd|" -e 's/ EUID == 0/ mock_uid == 0/' \
   bootstrap.sh >"$sandbox/bootstrap.sh"
-export mock_uid=1000
+export mock_uid=0
 cat >"$bin/mock" <<'EOF'
 #!/bin/bash
 set -eu
@@ -34,15 +34,9 @@ case ${0##*/} in
     [[ $* == '-fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh' ]]
     if [[ -f $sandbox/download-error ]]; then exit 22; fi
     cat "$sandbox/bootstrap.sh" ;;
-  sudo)
-    case $1 in
-      ss|apt-get|mkdir|cp|install|caddy|systemctl) export admin=1; exec "$@" ;;
-      chown) [[ $3 == -- && $4 == "$sandbox/opt/keepraw-download" ]] ;;
-      -u) [[ $* == "-u caddy test -x $sandbox/opt" ]] ;;
-      *) exit 1 ;;
-    esac ;;
+  runuser) [[ $* == "-u caddy -- test -x $sandbox/opt" ]] ;;
   apt-get)
-    [[ ! -t 0 && $admin == 1 ]]
+    [[ ! -t 0 && $mock_uid == 0 ]]
     echo "$*" >>"$sandbox/calls"
     case $* in
       update) ;;
@@ -57,7 +51,7 @@ case ${0##*/} in
     esac ;;
   git)
     [[ $* == "clone --branch main --single-branch https://github.com/keepraw/keepraw-download.git "*"/project" ]]
-    [[ $GIT_TERMINAL_PROMPT == 0 && ! -t 0 && -z ${admin:-} ]]
+    [[ $GIT_TERMINAL_PROMPT == 0 && ! -t 0 && $mock_uid == 0 ]]
     echo clone >>"$sandbox/calls"
     if [[ -f $sandbox/bad-clone ]]; then exit 37; fi
     if [[ -f $sandbox/late-caddy ]]; then
@@ -81,17 +75,17 @@ case ${0##*/} in
     case $* in
       'show -p MainPID --value caddy') echo 42 ;;
       'is-active --quiet caddy') ;;
-      'enable --now caddy'|'reload caddy') [[ $admin == 1 ]] ;;
+      'enable --now caddy'|'reload caddy') [[ $mock_uid == 0 ]] ;;
       *) exit 1 ;;
     esac ;;
   *) exit 1 ;;
 esac
 EOF
 chmod +x "$bin/mock"
-for cmd in apt-get dpkg systemctl ss curl sudo; do ln -s mock "$bin/$cmd"; done
+for cmd in apt-get dpkg systemctl ss curl runuser; do ln -s mock "$bin/$cmd"; done
 cat >"$sandbox/installer" <<'EOF'
 set -eu
-[[ $# == 0 && -t 0 && -d .git && $PWD == "$sandbox/opt/keepraw-download" && -z ${admin:-} ]]
+[[ $# == 0 && -t 0 && -d .git && $PWD == "$sandbox/opt/keepraw-download" && $mock_uid == 0 ]]
 echo install >>"$sandbox/calls"
 if [[ -f $sandbox/interrupt ]]; then echo keep >.env; exit 29; fi
 EOF
@@ -117,7 +111,7 @@ run_test 22 '' unchanged
 rm "$sandbox/download-error"
 if setsid --wait bash -c "$pipeline" >"$sandbox/output" 2>&1; then exit 1; fi
 grep -q 'TTY' "$sandbox/output"
-mock_uid=0 run_test 1 dev unchanged
+mock_uid=1000 run_test 1 root unchanged
 arch=i386 run_test 1 amd64 unchanged
 sed -i 's/13/10/' "$sandbox/etc/os-release"
 run_test 1 Debian unchanged
@@ -160,6 +154,7 @@ rm "$sandbox/late-caddy"
 arch=arm64 run_test 0
 printf 'clone\nupdate\ninstall -y --no-remove --no-upgrade caddy\ninstall\n' | cmp - "$sandbox/calls"
 run_test 1 upgrade.sh unchanged
+[[ ! -e $base/.env ]]
 mv "$base" "$sandbox/first"
 printf 'ID=ubuntu\nVERSION_ID=24.04\nVERSION_CODENAME=noble\n' >"$sandbox/etc/os-release"
 echo 'other.example.com {}' >"$sandbox/etc/caddy/sites/other.caddy"

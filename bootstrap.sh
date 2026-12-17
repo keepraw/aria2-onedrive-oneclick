@@ -24,14 +24,14 @@ check_paths() {
   for name in "${old_projects[@]}"; do
     for path in "$parent/$name" "$caddy_dir/sites/$name.caddy"; do
       [[ ! -e $path && ! -L $path ]] ||
-        fail "发现 $path。请按 DEPLOY.md「从旧目录迁移」核对部署、停机备份并运行 bash migrate.sh。"
+        fail "发现 $path。请按 DEPLOY.md「从 Docker 版迁移」核对部署、停机备份并运行 bash migrate.sh。"
     done
   done
   [[ ! -e $site && ! -L $site ]] || fail "$site 已存在，请按 DEPLOY.md 检查原部署或恢复备份。"
 }
 
 check_host() {
-  (( EUID != 0 )) || fail "请使用普通账号（如 dev）运行，系统操作会单独调用 sudo。"
+  (( EUID == 0 )) || fail "请先用 su - 切换到 root，或在 root 的交互终端中运行安装命令。"
   check_paths
   ( : </dev/tty >/dev/tty ) 2>/dev/null || fail "需要可交互的控制终端，SSH 请分配 TTY。"
   [[ -r $etc/os-release && -d /run/systemd/system ]] || fail "需要由 systemd 管理的 Debian 或 Ubuntu 主机。"
@@ -42,7 +42,7 @@ check_host() {
     *) fail "一键安装支持 Debian 12/13 和 Ubuntu 22.04/24.04/26.04 LTS。" ;;
   esac
   local cmd
-  for cmd in apt-get dpkg systemctl curl sha256sum flock sudo; do
+  for cmd in apt-get dpkg systemctl curl sha256sum flock runuser; do
     command -v "$cmd" >/dev/null || fail "宿主机缺少 $cmd，请先补齐基础工具。"
   done
   case $(dpkg --print-architecture) in
@@ -70,8 +70,8 @@ check_ports() {
     pid=$(systemctl show -p MainPID --value caddy)
     [[ $pid =~ ^[1-9][0-9]*$ ]] || fail "无法确认宿主机 Caddy 进程。"
   fi
-  listeners=$(sudo ss -H -ltnp '( sport = :80 or sport = :443 )')
-  listeners+=$'\n'$(sudo ss -H -lunp 'sport = :443')
+  listeners=$(ss -H -ltnp '( sport = :80 or sport = :443 )')
+  listeners+=$'\n'$(ss -H -lunp 'sport = :443')
   while IFS= read -r line; do
     [[ -n $line ]] || continue
     [[ -n $pid && $line == *"\"caddy\",pid=$pid,"* && $line != *pid=*pid=* ]] ||
@@ -80,8 +80,8 @@ check_ports() {
 }
 
 install_packages() {
-  sudo apt-get update
-  sudo apt-get install -y --no-remove --no-upgrade "$@"
+  apt-get update
+  apt-get install -y --no-remove --no-upgrade "$@"
 }
 
 # 只在本次新装且仍为发行版默认欢迎页时初始化。已有主机先走 check_caddy。
@@ -92,12 +92,12 @@ initialize_caddy() {
   current=$(sed '/^[[:space:]]*#/d' "$main" | tr -d '[:space:]')
   [[ $current == ':80{root*/usr/share/caddyfile_server}' ]] ||
     fail "Caddy 配置不是默认欢迎页，不会改写。"
-  sudo mkdir -m 755 "$caddy_dir/sites"
-  sudo cp -p -- "$main" "$main.before-keepraw-download"
-  printf 'import sites/*.caddy\n' | sudo install -m 644 /dev/stdin "$main"
-  sudo caddy validate --config "$main"
-  sudo systemctl enable --now caddy
-  sudo systemctl reload caddy
+  mkdir -m 755 "$caddy_dir/sites"
+  cp -p -- "$main" "$main.before-keepraw-download"
+  printf 'import sites/*.caddy\n' | install -m 644 /dev/stdin "$main"
+  caddy validate --config "$main"
+  systemctl enable --now caddy
+  systemctl reload caddy
 }
 
 main() {
@@ -136,10 +136,9 @@ main() {
   check_caddy
   check_ports
   check_paths
-  sudo -u caddy test -x "$parent" || fail "请先允许 caddy 用户穿过 $parent。"
+  runuser -u caddy -- test -x "$parent" || fail "请先允许 caddy 用户穿过 $parent。"
   # mkdir 在目标已存在时失败，绝不递归修改现有目录的属主。
-  sudo mkdir -m 755 -- "$base"
-  sudo chown "$(id -u):$(id -g)" -- "$base"
+  mkdir -m 755 -- "$base"
   cp -a "$stage/project/." "$base/"
   cd -- "$base"
   bash ./install.sh </dev/tty

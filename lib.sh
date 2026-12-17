@@ -24,8 +24,19 @@ lock_project() {
 }
 
 require_user() {
-  (( EUID != 0 )) || fail "请使用普通账号（如 dev），不要用 root 或 sudo 运行项目脚本。"
+  if (( EUID == 0 )) && [[ $PWD != "$base" ]]; then
+    fail "root 仅用于 $base 的正式部署。本地测试请用普通账号。"
+  fi
   [[ $PWD != *[[:cntrl:]]* && -O . ]] || fail "请在当前用户拥有的项目目录中运行。"
+}
+
+# 新安装由 root 直接管理。旧版普通账号部署仍用原属主升级和下线。
+admin() {
+  if (( EUID == 0 )); then
+    "$@"
+  else
+    sudo "$@"
+  fi
 }
 
 require_project() {
@@ -38,7 +49,7 @@ require_project() {
 check_managed() {
   local path
   for path in "$site" "$unit"; do
-    [[ ! -L $path && ( ! -e $path || ( -f $path && $(sudo head -n 1 "$path") == "# Managed by $project (native)" ) ) ]] ||
+    [[ ! -L $path && ( ! -e $path || ( -f $path && $(admin head -n 1 "$path") == "# Managed by $project (native)" ) ) ]] ||
       fail "无法确认 $path 归属。旧版请按 DEPLOY.md 停机迁移。"
   done
   if [[ -f $unit ]]; then
@@ -217,7 +228,7 @@ build_webui() {
   # Caddy 只能穿过父目录、读取本站资源，不能列出 data 或读取 OneDrive 凭据。
   setfacl -m "u:$caddy_user:--x" data data/webui
   setfacl -R -m "u:$caddy_user:rX" "$dir"
-  sudo -u "$caddy_user" test -r "$dir/webui.json" || fail "请检查 caddy 用户对项目路径的访问权限。"
+  admin runuser -u "$caddy_user" -- test -r "$dir/webui.json" || fail "请检查 caddy 用户对项目路径的访问权限。"
 }
 
 write_site() {
@@ -290,7 +301,9 @@ active_webui() {
   local dir
   [[ -f $site ]] || return 0
   for dir in "$base"/data/webui/site.????????; do
-    if [[ -d $dir && ! -L $dir ]] && sudo awk -v dir="$dir" '$1 == "root" && $2 == dir { found=1 } END { exit !found }' "$site"; then
+    # awk 的列号由 awk 解析。
+    # shellcheck disable=SC2016
+    if [[ -d $dir && ! -L $dir ]] && admin awk -v dir="$dir" '$1 == "root" && $2 == dir { found=1 } END { exit !found }' "$site"; then
       printf '%s\n' "$dir"
       return
     fi
@@ -299,7 +312,7 @@ active_webui() {
 }
 
 reload_caddy() {
-  sudo caddy validate --config "$caddy_dir/Caddyfile" && sudo systemctl reload caddy
+  admin caddy validate --config "$caddy_dir/Caddyfile" && admin systemctl reload caddy
 }
 
 # 先在导入范围外生成配置。重载或保存密码失败时恢复原站点和原启动文件。
@@ -307,40 +320,40 @@ update_site() (
   local mode=$1 old=$2 assets=${3:-} tmp changed=0 had_site=0 env_tmp=''
   check_managed
   if [[ $mode == remove && ! -e $site ]]; then return; fi
-  tmp=$(sudo mktemp -d "$caddy_dir/sites/.keepraw-download.XXXXXXXX")
+  tmp=$(admin mktemp -d "$caddy_dir/sites/.keepraw-download.XXXXXXXX")
   # shellcheck disable=SC2317
   finish_site() {
     if [[ -n $env_tmp ]]; then rm -f -- "$env_tmp"; fi
     if (( changed )); then
       if (( had_site )); then
-        sudo mv -T "$tmp/previous" "$site" || { echo "无法恢复站点，备份留在 $tmp。" >&2; return 1; }
+        admin mv -T "$tmp/previous" "$site" || { echo "无法恢复站点，备份留在 $tmp。" >&2; return 1; }
       else
-        sudo rm -f -- "$site"
+        admin rm -f -- "$site"
       fi
       reload_caddy || echo "原站点重载失败，请立即检查宿主机 Caddy。" >&2
     fi
-    sudo rm -r -- "$tmp" || echo "请手动清理临时目录 $tmp。" >&2
+    admin rm -r -- "$tmp" || echo "请手动清理临时目录 $tmp。" >&2
   }
   trap finish_site EXIT
   if [[ -f $site ]]; then
-    sudo cp -p "$site" "$tmp/previous"
+    admin cp -p "$site" "$tmp/previous"
     had_site=1
   fi
   if [[ $mode == remove ]]; then
-    sudo rm -- "$site"
+    admin rm -- "$site"
   else
     if (( save_webui )); then
       env_tmp=$(mktemp .env.tmp.XXXXXXXX)
       awk '!/^(DOMAIN|WEBUI_PASSWORD_HASH)=/' .env >"$env_tmp"
       printf "DOMAIN=%s\nWEBUI_PASSWORD_HASH='%s'\n" "$domain" "$webui_hash" >>"$env_tmp"
     fi
-    write_site "$assets" | sudo install -m 640 -g "$caddy_user" /dev/stdin "$tmp/new"
+    write_site "$assets" | admin install -m 640 -g "$caddy_user" /dev/stdin "$tmp/new"
     if (( had_site )); then
-      sudo cmp -s "$tmp/previous" "$site" || fail "站点已被修改，未覆盖。"
-      sudo mv -T "$tmp/new" "$site"
+      admin cmp -s "$tmp/previous" "$site" || fail "站点已被修改，未覆盖。"
+      admin mv -T "$tmp/new" "$site"
     else
-      sudo mv -nT "$tmp/new" "$site"
-      sudo test ! -e "$tmp/new" || fail "站点已出现，未覆盖。"
+      admin mv -nT "$tmp/new" "$site"
+      admin test ! -e "$tmp/new" || fail "站点已出现，未覆盖。"
     fi
   fi
   changed=1
@@ -356,17 +369,17 @@ install_service() {
   local filter=''
   if [[ $bt == true ]]; then filter='/^SocketBindDeny=/d'; fi
   sed -e "s/^User=.*/User=$(id -un)/" -e "$filter" keepraw-download.service |
-    sudo install -m 644 /dev/stdin "$unit"
-  sudo systemctl daemon-reload
-  sudo systemctl enable "$project.service"
-  sudo systemctl restart "$project.service"
+    admin install -m 644 /dev/stdin "$unit"
+  admin systemctl daemon-reload
+  admin systemctl enable "$project.service"
+  admin systemctl restart "$project.service"
 }
 
 remove_service() {
   if [[ -f $unit ]]; then
-    sudo systemctl disable --now "$project.service"
-    sudo rm -- "$unit"
-    sudo systemctl daemon-reload
+    admin systemctl disable --now "$project.service"
+    admin rm -- "$unit"
+    admin systemctl daemon-reload
   fi
 }
 
@@ -379,7 +392,7 @@ start_project() (
       fail "RPC 密钥与当前站点不一致。轮换密钥请先下线。"
   fi
   if [[ -z $old || $(jq -er .domain "$old/webui.json") != "$domain" ]]; then
-    sudo caddy adapt --config "$caddy_dir/Caddyfile" 2>/dev/null |
+    admin caddy adapt --config "$caddy_dir/Caddyfile" 2>/dev/null |
       jq -e --arg domain "$domain" '
         [.. | objects | .host? | arrays | .[] | strings | ascii_downcase] | index($domain) == null' >/dev/null ||
       fail "无法确认域名空闲，请检查 Caddy 配置及同域名旧站点。"

@@ -2,12 +2,12 @@
 
 ## 基本信息
 
-本项目遵循 [keepraw/ops 原生服务规范](https://github.com/keepraw/ops/blob/main/DEPLOY-STANDARD.md)。服务器使用 systemd，下载与上传使用安装时的普通账号。本文以 `dev` 为例。
+本项目遵循 [keepraw/ops 原生服务规范](https://github.com/keepraw/ops/blob/main/DEPLOY-STANDARD.md)。新服务器由 root 安装和管理，systemd 以 root 身份启动 aria2 和 rclone。
 
 | 项目 | 配置 |
 | --- | --- |
-| 项目目录 | `/opt/keepraw-download`，属主为安装账号 |
-| 系统服务 | `/etc/systemd/system/keepraw-download.service`，安装时写入实际用户名 |
+| 项目目录 | `/opt/keepraw-download`，新安装的属主为 root |
+| 系统服务 | `/etc/systemd/system/keepraw-download.service`，新安装使用 `User=root` |
 | 公网入口 | 宿主机 Caddy 独占 80、443，站点在 `/etc/caddy/sites/keepraw-download.caddy` |
 | 本机回环 | `127.0.0.1:8140` 仅提供原版 AriaNg 静态文件，`127.0.0.1:8141` 为 aria2 RPC，8142–8149 预留 |
 | 可选公网端口 | 仅启用 BT 入站时放通 TCP 和 UDP 6888 |
@@ -15,17 +15,19 @@
 | 可再生成 | `data/AriaNg.zip`、`data/webui/`、`data/config/native.conf` |
 | 备份 | `/var/backups/keepraw-download/` 和加密的异机副本 |
 
-**权限范围**。普通账号执行 Git、配置、OneDrive 授权和两个原生程序，无需 Docker 套接字、docker 组或 root 登录。系统级安装和维护需 sudo，不能把项目脚本加入免密 sudo。建议选用专用账号，限制能登录本机的用户。systemd 对服务启用 `NoNewPrivileges`、只读系统目录和家目录隔离，项目中只有配置和下载目录可写。服务内存上限 1800 MiB，CPU 上限 1.5 核。
+请在可信服务器上部署。**root 只应执行自己持有且其他账号不可写的仓库中的脚本。** systemd 对服务启用 `NoNewPrivileges`、只读系统目录和家目录隔离，项目中只有配置和下载目录可写。服务内存上限 1800 MiB，CPU 上限 1.5 核。
 
-**凭据**。`.env` 保存域名、bcrypt 密码哈希、RPC 密钥和运行选项。rclone 会更新 `data/config/rclone.conf` 内的令牌。aria2 使用权限为 600 的 `native.conf`。Caddy 通过 ACL 读取站点启动文件，包括含密钥的 `webui.json`，不能读取 `data/config/`。不要把这些文件、会话和调试输出发给他人。仅在可信浏览器中以管理员身份使用本站。
+`.env` 保存域名、bcrypt 密码哈希、RPC 密钥和运行选项。rclone 会更新 `data/config/rclone.conf` 内的令牌。aria2 使用权限为 600 的 `native.conf`。Caddy 通过 ACL 读取站点启动文件，包括含密钥的 `webui.json`，不能读取 `data/config/`。不要把这些文件、会话和调试输出发给他人。只有可信管理员才能使用网页。
+
+同机的 OpenClaw 等客户端可通过 `http://127.0.0.1:8141/jsonrpc` 调用 aria2。客户端只需能访问该地址并持有 `ARIA2_RPC_SECRET`，无需指定 Linux 用户名或读取项目文件。RPC 密钥允许管理全部任务、修改下载选项和保存路径，只交给可信客户端。
 
 ## 首次部署
 
 ### 一键安装
 
-适用于使用 systemd 的 Debian 12/13、Ubuntu 22.04/24.04/26.04 LTS，amd64 或 arm64。需要 sudo、curl、可用的发行版软件源和支持 POSIX ACL 的文件系统。先将完整域名解析到本机，检查 IPv4 和 IPv6 记录，放通 TCP 80、443。不要开放 8140、8141。
+适用于使用 systemd 的 Debian 12/13、Ubuntu 22.04/24.04/26.04 LTS，amd64 或 arm64。需要 curl、runuser、可用的发行版软件源和支持 POSIX ACL 的文件系统。先将完整域名解析到本机，检查 IPv4 和 IPv6 记录，放通 TCP 80、443。不要开放 8140、8141。
 
-使用 `dev` 等普通账号登录私密 Bash 终端，SSH 需分配 TTY。入口只适用于首次安装。
+在 root 的私密 Bash 终端执行，SSH 需分配 TTY。如果当前使用普通账号，可以先单独执行 `su -` 并输入 root 密码，或使用服务商的 root 控制台。执行 `id -u` 确认输出为 `0`。一键安装不需要 sudo，普通账号直接运行会提前退出。
 
 ```bash
 (set -o pipefail && curl -fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh | bash)
@@ -40,14 +42,14 @@
 
 ### 手动安装
 
-已有符合上述规范的 Caddy，确认本机没有同名服务、旧站点和端口占用。下列命令只用于目标目录不存在时。
+由 root 操作。已有符合上述规范的 Caddy，确认本机没有同名服务、旧站点和端口占用。下列命令只用于目标目录不存在时。
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y --no-remove ca-certificates git curl openssl jq unzip acl iproute2 aria2 rclone
-sudo mkdir -m 755 /opt/keepraw-download && sudo chown "$(id -u):$(id -g)" /opt/keepraw-download
-git clone https://github.com/keepraw/keepraw-download.git /opt/keepraw-download
-cd /opt/keepraw-download
+apt-get update
+apt-get install -y --no-remove ca-certificates git curl openssl jq unzip acl iproute2 aria2 rclone
+mkdir -m 755 /opt/keepraw-download &&
+  git clone https://github.com/keepraw/keepraw-download.git /opt/keepraw-download &&
+  cd /opt/keepraw-download
 ```
 
 要隔离其他 rclone 凭据，先运行下面两条命令，交互创建专用远端。也可把已有专用文件以 600 权限放在同一路径。服务不读取家目录，配置应能独立运行，不能依赖密码提示或家目录内的其他文件。
@@ -57,15 +59,15 @@ install -d -m 700 data data/config
 rclone --config "$PWD/data/config/rclone.conf" config
 ```
 
-运行 `bash install.sh`。项目没有 rclone.conf 时，安装器会查找 `RCLONE_CONFIG` 或当前账号的 rclone 配置，复制整个文件及所有远端凭据。需要预置网页登录信息时，可复制 `.env.example` 为权限 600 的 `.env`，填写 `DOMAIN`，用 `caddy hash-password --algorithm bcrypt` 交互生成哈希，用单引号包裹后填入 `WEBUI_PASSWORD_HASH`。不要在命令行中传递密码。
+运行 `bash install.sh`。项目没有 rclone.conf 时，安装器会查找 `RCLONE_CONFIG` 或 root 的 rclone 配置，复制整个文件及所有远端凭据。请勿让 root 直接使用普通账号可写的配置。之前只在普通账号下授权过 OneDrive 时，可在项目中重新授权。需要预置网页登录信息时，可复制 `.env.example` 为权限 600 的 `.env`，填写 `DOMAIN`，用 `caddy hash-password --algorithm bcrypt` 交互生成哈希，用单引号包裹后填入 `WEBUI_PASSWORD_HASH`。不要在命令行中传递密码。
 
 ### 从 Docker 版迁移
 
 旧版必须先用原版本停机，不能直接 `git pull` 后并行启动。以下示例针对原目录为 `/opt/keepraw-download` 的 Compose 部署。记下原版本、站点、域名、BT 选项、远端和下载队列。暂停新任务并等待上传结束，预留足够的复制空间。原目录及备份均应保留到验收完成。
 
 1. 由原部署管理员在旧目录执行 `docker compose stop`，冷备份 `.env`、`data/`、原站点和版本。确认备份可用后，用**旧版本**的 `bash uninstall.sh` 撤下站点和容器。确认没有其他同名容器、自动重启任务或残留转发。将旧目录移到单独的回退路径，例如 `/opt/keepraw-download-rollback`，先确认目标不存在。
-2. 将冷备份中的 `.env` 和 `data/` 解包到空的 `/opt/keepraw-download-docker`，由 `dev` 持有。可由管理员创建该目录，再用 `dev` 执行 `tar --no-same-owner --keep-old-files -xpf 备份文件 -C /opt/keepraw-download-docker`。归档须来自可信的停机备份，不要调整原件的属主。
-3. 按“手动安装”的第一组命令安装依赖，克隆新仓库。**跳过授权和 install.sh**。在新目录以 `dev` 运行以下命令。
+2. 将冷备份中的 `.env` 和 `data/` 解包到空的 `/opt/keepraw-download-docker`，由 root 持有，目录和配置文件不能让其他账号写入。使用 root 执行 `tar --no-same-owner --keep-old-files -xpf 备份文件 -C /opt/keepraw-download-docker`。归档须来自可信的停机备份，不要调整原件的属主。
+3. 按“手动安装”的第一组命令安装依赖，克隆新仓库。**跳过授权和 install.sh**。在新目录以 root 运行以下命令。
 
 ```bash
 cd /opt/keepraw-download
@@ -88,17 +90,17 @@ for path in / /webui.json /jsonrpc; do
 done
 ```
 
-将示例域名换成实际域名。服务应为安装账号且状态为 active，两个端口只监听 127.0.0.1，未登录请求均返回 401。登录后用一个小文件确认远端目录、内容以及成功后本地文件移除。
+将示例域名换成实际域名。新服务应显示 `User=root` 和 `ActiveState=active`，两个端口只监听 127.0.0.1，未登录请求均返回 401。登录后用一个小文件确认远端目录、内容以及成功后本地文件移除。
 
-上传钩子只移动任务中已选择且完成的普通文件，保留下载目录内的相对路径。失败时检查 `sudo journalctl -u keepraw-download -n 50` 和远端已有文件，未移动的文件留在本地。任务记录还在且文件齐全时可用 `bash upload.sh 任务GID` 重试。若已部分上传、重启或清除记录，先核对两端文件，再用项目的 rclone 配置单独补传缺失文件。不要对整个下载目录执行 move。
+上传钩子只移动任务中已选择且完成的普通文件，保留下载目录内的相对路径。失败时检查 `journalctl -u keepraw-download -n 50` 和远端已有文件，未移动的文件留在本地。任务记录还在且文件齐全时可用 `bash upload.sh 任务GID` 重试。若已部分上传、重启或清除记录，先核对两端文件，再用项目的 rclone 配置单独补传缺失文件。不要对整个下载目录执行 move。
 
-切换远端时先暂停任务，等待上传完成并备份。执行 `sudo systemctl stop keepraw-download`。用 `rclone --config "$PWD/data/config/rclone.conf" config` 添加账号，确认远端可访问，再修改 `data/config/script.conf` 的 `drive-name`（不带冒号）和 `drive-dir`（以 / 开头）。运行 `bash upgrade.sh` 并用小文件复验。切换不会搬迁旧文件。
+切换远端时先暂停任务，等待上传完成并备份。执行 `systemctl stop keepraw-download`。用 `rclone --config "$PWD/data/config/rclone.conf" config` 添加账号，确认远端可访问，再修改 `data/config/script.conf` 的 `drive-name`（不带冒号）和 `drive-dir`（以 / 开头）。运行 `bash upgrade.sh` 并用小文件复验。切换不会搬迁旧文件。
 
 默认关闭 DHT，systemd 通过 SocketBindDeny 限制 6888。主机防火墙仍应默认阻止入站，尤其在不支持 cgroup BPF 的环境。若需要 BT 入站，将 `.env` 中的 `BT_ENABLED` 改为 `true`，运行 `bash upgrade.sh` 并放通 TCP/UDP 6888。停用时先撤销放行。原生版不再从外部更新 tracker 列表。
 
 ## 升级
 
-仅用于原生版。等待上传完成并冷备份，记录原提交。日常升级由安装账号运行，系统服务操作会请求 sudo。
+仅用于原生版。等待上传完成并冷备份，记录原提交。root 安装的实例由 root 运行以下命令。旧版由普通账号安装的实例仍由原账号操作，管理系统服务时沿用其 sudo 权限，升级不会更改运行账号。要切换到 root，先用旧版下线，保留原目录以便回退，再按“恢复”从可信备份恢复到 root 新克隆的仓库。请检查会话、远端配置并重新生成原账号已知的 RPC 密钥。
 
 ```bash
 cd /opt/keepraw-download
@@ -111,26 +113,26 @@ bash upgrade.sh
 
 ## 备份
 
-先暂停任务、等待上传结束。将以下命令作为一组在 Bash 中运行。备份包含令牌和会话，归档要加密并异机保存，定期试解包。OneDrive 已有文件须另行保护。
+先暂停任务、等待上传结束。将以下命令作为一组在 root 的 Bash 中运行。备份包含令牌和会话，归档要加密并异机保存，定期试解包。OneDrive 已有文件须另行保护。
 
 ```bash
 (
   set -euo pipefail
   cd /opt/keepraw-download
   git rev-parse HEAD
-  sudo install -d -m 700 /var/backups/keepraw-download
-  sudo systemctl stop keepraw-download
-  trap 'sudo systemctl start keepraw-download' EXIT
-  tar --exclude=data/config/native.conf -cpf - .env data/config data/downloads |
-    sudo tee "/var/backups/keepraw-download/$(date +%Y%m%d-%H%M%S).tar" >/dev/null
+  umask 077
+  install -d -m 700 /var/backups/keepraw-download
+  systemctl stop keepraw-download
+  trap 'systemctl start keepraw-download' EXIT
+  tar --exclude=data/config/native.conf -cpf "/var/backups/keepraw-download/$(date +%Y%m%d-%H%M%S).tar" .env data/config data/downloads
 )
 ```
 
 ## 恢复
 
-1. 准备相同的普通账号、原生依赖和符合规范的 Caddy，确认旧实例已停止。
+1. 用 root 准备原生依赖和符合规范的 Caddy，确认旧实例已停止。
 2. 按“手动安装”将记录的版本克隆到空的 `/opt/keepraw-download`，不要执行首次安装脚本。
-3. 在项目目录用安装账号运行 `tar --keep-old-files --no-same-owner -xpf 可信归档路径`，恢复 `.env` 和数据，检查属主、权限与会话路径。
+3. 在项目目录用 root 运行 `tar --keep-old-files --no-same-owner -xpf 可信归档路径`，恢复 `.env` 和数据，检查属主、权限与会话路径。
 4. 执行 `bash upgrade.sh` 安装和启动原生服务。
 5. 同一脚本会校验 RPC、重新生成站点、验证并重载 Caddy。确认服务运行账号、站点和回环监听。
 6. 将域名解析到新服务器，核对 HTTPS 登录、下载及上传结果后再恢复任务。
