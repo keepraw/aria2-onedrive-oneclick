@@ -12,4 +12,8 @@ check_managed
 old=$(active_webui)
 update_site remove "$old"
 remove_service
+if (( EUID == 0 )); then
+  source ./mcp.sh
+  remove_mcp
+fi
 echo "已下线。$base 下的 .env 和 data/ 均已保留。"

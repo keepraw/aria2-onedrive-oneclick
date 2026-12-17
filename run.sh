@@ -3,9 +3,9 @@
 set -euo pipefail
 cd -P -- "$(dirname -- "$0")"
 source ./lib.sh
-require_user
-check_data_paths
 if [[ ${1:-} == --webui && $# == 1 ]]; then
+  require_user
+  check_data_paths
   [[ $PWD != "$base" ]] || fail "公网部署由 Caddy 管理网页。"
   mkdir -p data
   dir=$(mktemp -d data/.preview.XXXXXXXX)
@@ -15,14 +15,15 @@ if [[ ${1:-} == --webui && $# == 1 ]]; then
   exit
 fi
 [[ $# == 0 ]] || fail "请运行 bash run.sh [--webui]。"
-read_settings
-[[ -s $config/rclone.conf && -s $config/script.conf && -x ./upload.sh ]] ||
-  fail "请先运行 bash install.sh --prepare，并检查 upload.sh 的执行权限。"
+read_runtime
+[[ -s $rclone_file && -s $config/script.conf && -x ./upload.sh ]] ||
+  fail "请检查远端授权、script.conf 和 upload.sh 执行权限。本地测试请先运行 bash install.sh --prepare。"
 exec 8<"$config"
 flock -n 8 || fail "当前数据目录已有下载服务在运行。"
 touch "$config/aria2.session"
 chmod 600 "$config/aria2.session"
-export TZ="$timezone" HOME="$PWD/data/config"
+export TZ="$timezone"
+if [[ $rclone_mode == project ]]; then export HOME="$PWD/data/config"; fi
 # aria2c 需要普通配置文件。密钥不进入命令行、环境或日志。
 tmp=$(mktemp "$config/.native.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT

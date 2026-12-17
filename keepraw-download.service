@@ -6,7 +6,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=root
+Environment=PATH=/usr/bin:/bin
+# 安装器按运行账号替换 User。
+User=keepraw-download
 WorkingDirectory=/opt/keepraw-download
 ExecStart=/bin/bash /opt/keepraw-download/run.sh
 Restart=on-failure

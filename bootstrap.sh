@@ -20,8 +20,9 @@ check_paths() {
   local name path site=$caddy_dir/sites/$project.caddy
   if [[ -e $base || -L $base ]]; then
     if [[ -d $base && ! -L $base && -O $base && -d $base/.git && -f $base/install.sh && -f $base/.env &&
-          ! -e $base/data && ! -e $site && ! -e $etc/systemd/system/$project.service ]]; then
-      fail "若上次在输入域名或密码时中断，请在原目录更新脚本并继续首次安装，无需删除目录：
+          ( ! -e $base/data || -d $base/data/config ) && ! -e $base/data/config/aria2.conf && ! -e $base/data/config/native.conf &&
+          ! -e $base/data/config/aria2.session && ! -e $base/data/config/script.conf && ! -e $site && ! -e $etc/systemd/system/$project.service ]]; then
+      fail "若上次在设置账号、域名、密码或远端时中断，请在原目录更新脚本并继续首次安装，无需删除目录：
 cd $base && git pull --ff-only && bash install.sh"
     fi
     fail "$base 已存在，不覆盖。请按 DEPLOY.md 核对安装状态。已部署的原生版可在备份后执行：
@@ -87,7 +88,7 @@ check_ports() {
 
 install_packages() {
   apt-get update
-  apt-get install -y --no-remove --no-upgrade "$@"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-upgrade "$@"
 }
 
 # 只在本次新装且仍为发行版默认欢迎页时初始化。已有主机先走 check_caddy。
@@ -110,6 +111,7 @@ main() {
   [[ $# == 0 ]] || fail "首次安装无需参数，请按 README.md 运行。"
   umask 022
   check_host
+  if [[ ! -d $parent ]]; then mkdir -m 755 "$parent"; fi
   exec 8<"$parent"
   flock -n 8 || fail "已有安装任务正在运行。"
   check_paths
@@ -127,7 +129,9 @@ main() {
   done
   command -v aria2c >/dev/null || missing+=(aria2)
   command -v setfacl >/dev/null || missing+=(acl)
-  if (( ${#missing[@]} )); then install_packages ca-certificates "${missing[@]}"; fi
+  if (( ${#missing[@]} )) || [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    install_packages ca-certificates "${missing[@]}"
+  fi
 
   stage=$(mktemp -d)
   trap 'rm -r -- "$stage"' EXIT
@@ -147,6 +151,7 @@ main() {
   mkdir -m 755 -- "$base"
   cp -a "$stage/project/." "$base/"
   cd -- "$base"
+  echo "已准备 $base。首次配置中断可在该目录运行 bash install.sh，已有下载状态请运行 bash upgrade.sh。"
   bash ./install.sh </dev/tty
 }
 
