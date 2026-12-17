@@ -8,6 +8,11 @@ cd -P -- "$(dirname -- "$0")"
 source ./lib.sh
 
 [[ $# == 0 || ( $# == 1 && $1 == --prepare ) ]] || fail "请运行 bash install.sh [--prepare]。"
+if [[ $# == 0 ]]; then
+  (( EUID == 0 )) || fail "首次部署请在 root 终端执行 cd $base && bash install.sh。"
+else
+  (( EUID != 0 )) && [[ $PWD != "$base" ]] || fail "本地测试请用普通账号在测试目录运行 bash install.sh --prepare。"
+fi
 require_user
 for name in "${old_projects[@]}"; do
   [[ $PWD != "$parent/$name" ]] || fail "请勿在旧目录安装，请按 DEPLOY.md 迁移到 $base。"
@@ -16,6 +21,7 @@ lock_project
 if [[ $# == 0 ]]; then
   require_project
   require_caddy
+  ensure_dependencies
 fi
 if [[ $PWD == "$base" ]]; then check_target new; fi
 for cmd in aria2c rclone curl jq openssl; do
@@ -25,9 +31,31 @@ check_data_paths
 [[ ! -e $config/aria2.conf && ! -e $config/native.conf && ! -e $config/aria2.session ]] ||
   fail "已有 Aria2 状态，请用 upgrade.sh，避免重新初始化。"
 if [[ ! -e .env && ! -L .env ]]; then install -m 600 .env.example .env; fi
-[[ -f .env && ! -L .env ]] || fail "请检查项目 .env 文件。"
+[[ -f .env && -O .env && ! -L .env ]] || fail "请检查项目 .env 文件。"
 chmod 600 .env
-if [[ $# == 0 ]]; then read_webui "$@"; fi
+if [[ $# == 0 ]]; then
+  run_user=$(setting RUN_USER)
+  if [[ -z $run_user ]]; then
+    IFS= read -r -p "请输入下载和上传使用的普通账号：" run_user </dev/tty 2>/dev/tty ||
+      fail "无法读取终端，请在 .env 填写 RUN_USER。"
+    validate_account
+    sed -i '/^RUN_USER=/d' .env
+    printf '\nRUN_USER=%s\n' "$run_user" >>.env
+  fi
+fi
+read_account "$@"
+if [[ $# == 0 ]]; then
+  read_webui
+  # 首次安装没有要回退的站点，先保存哈希，授权或构建中断可直接续装。
+  if (( save_webui )); then
+    tmp=$(mktemp .env.tmp.XXXXXXXX)
+    trap 'rm -f -- "$tmp"' EXIT
+    write_webui_env >"$tmp"
+    mv -T "$tmp" .env
+    trap - EXIT
+    save_webui=0
+  fi
+fi
 
 # 只填首次安装的空值。密钥不经过命令行参数或终端。
 if grep -qx 'ARIA2_RPC_SECRET=' .env; then
@@ -40,64 +68,19 @@ if grep -qx 'ARIA2_RPC_SECRET=' .env; then
   mv -T "$tmp" .env
 fi
 read_settings
-mkdir -p "$config" data/downloads
-chmod 700 data "$config" data/downloads
-
-# 只在缺少项目配置时复制一份。保留旧版配置路径兼容性。
-host_rclone_config() {
-  local file
-  if [[ -n ${RCLONE_CONFIG:-} ]]; then
-    printf '%s\n' "$RCLONE_CONFIG"
-  elif file=$(rclone config file 2>/dev/null | tail -n 1) && [[ -s $file ]]; then
-    printf '%s\n' "$file"
-  else
-    for file in "${XDG_CONFIG_HOME:-$HOME/.config}/rclone/rclone.conf" "$HOME/.config/rclone/rclone.conf" "$HOME/.rclone.conf"; do
-      if [[ -f $file ]]; then printf '%s\n' "$file"; break; fi
-    done
+mkdir -p data
+[[ -O data ]] || fail "请检查 data 的属主。"
+chmod 700 data
+for path in "$config" data/downloads; do
+  if [[ ! -e $path ]]; then
+    mkdir -m 700 "$path"
+    if [[ $run_user != "$(id -un)" ]]; then chown "$run_user:" "$path"; fi
   fi
-}
-
-select_remote() {
-  if [[ -e $config/script.conf ]]; then
-    read_remote
-    return
-  fi
-  if [[ -z $remotes ]]; then
-    echo "请在私密终端用 n 新建 OneDrive remote，完成授权、保存后用 q 退出。"
-    project_rclone config </dev/tty >/dev/tty 2>&1 || fail "配置失败，请在交互终端中完成 OneDrive 授权。"
-    [[ -s $config/rclone.conf ]] || fail "未找到有效的 rclone.conf。"
-    chmod 600 "$config/rclone.conf"
-    list_remotes
-    [[ -n $remotes ]] || fail "请在项目 rclone.conf 中配置 remote。"
-  fi
-  if [[ $remotes == *$'\n'* ]]; then
-    printf '可用的 remote：\n%s\n' "$remotes" >/dev/tty || fail "有多个 remote，请在交互终端中指定一个。"
-    IFS= read -r -p "请输入上传用的 remote 名称，不带冒号：" remote </dev/tty 2>/dev/tty ||
-      fail "无法读取 remote 名称。"
-    return
-  fi
-  remote=${remotes%:}
-}
-
-if [[ ! -e $config/rclone.conf ]]; then
-  host_config=$(host_rclone_config) || fail "无法确定宿主机 rclone 配置路径。"
-  if [[ -f $host_config && -s $host_config ]]; then
-    echo "将宿主机 rclone 配置及其中所有远端凭据复制到项目，仅使用选定的远端。"
-    install -m 600 "$host_config" "$config/rclone.conf"
-  fi
+done
+check_storage
+remote_as_user prepare "$rclone_mode"
+if [[ $# == 0 ]]; then
+  trap 'echo "部署未完成。请保留数据，排除上述错误后执行 cd $base && bash upgrade.sh。" >&2' EXIT
+  start_project
+  trap - EXIT
 fi
-remotes=''
-if [[ -e $config/rclone.conf ]]; then
-  [[ -f $config/rclone.conf ]] || fail "请检查项目 rclone.conf。"
-  chmod 600 "$config/rclone.conf"
-  list_remotes
-fi
-select_remote
-check_remote
-project_rclone lsd -- "$remote:" >/dev/null 2>&1 || fail "无法访问所选 remote，请检查授权。"
-if [[ ! -e $config/script.conf ]]; then
-  project_rclone mkdir -- "$remote:RemoteDownloads" >/dev/null 2>&1 || fail "创建远端目录失败。"
-  printf 'drive-name=%s\ndrive-dir=/RemoteDownloads\n' "$remote" >"$config/script.conf"
-fi
-chmod 600 "$config/script.conf"
-if [[ $# == 0 ]]; then start_project "$@"; fi

@@ -2,6 +2,8 @@
 # 供同目录下的管理脚本使用。
 set +x +a
 umask 077
+unset CDPATH
+if (( EUID == 0 )); then export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin; fi
 unset secret ARIA2_RPC_SECRET DOMAIN WEBUI_PASSWORD WEBUI_PASSWORD_HASH TZ BT_ENABLED
 parent=/opt
 project=keepraw-download
@@ -12,6 +14,7 @@ site=$caddy_dir/sites/$project.caddy
 caddy_user=caddy
 unit=/etc/systemd/system/$project.service
 config=data/config
+settings_file=.env
 
 fail() {
   echo "$*" >&2
@@ -30,30 +33,42 @@ require_user() {
   [[ $PWD != *[[:cntrl:]]* && -O . ]] || fail "请在当前用户拥有的项目目录中运行。"
 }
 
-# 新安装由 root 直接管理。旧版普通账号部署仍用原属主升级和下线。
+# 仅旧版普通账号部署的管理员可显式选择沿用 sudo。
 admin() {
   if (( EUID == 0 )); then
     "$@"
   else
+    [[ ${KEEPRAW_LEGACY_SUDO:-} == 1 ]] || fail "请由 root 管理正式部署。"
     sudo "$@"
   fi
 }
 
 require_project() {
+  if (( EUID != 0 )) && [[ ${KEEPRAW_LEGACY_SUDO:-} != 1 ]]; then
+    fail "请用 root 执行 cd $base && bash ${0##*/}。旧版普通账号部署见 DEPLOY.md。"
+  fi
   require_user
   [[ $PWD == "$base" && -w . ]] || fail "公网部署请在 $base 运行。"
+  if (( EUID == 0 )); then
+    local unsafe
+    unsafe=$(find . ./*.sh ./*.mjs keepraw-download.service webui.js .env.example -maxdepth 0 \
+      \( -type l -o ! -uid 0 -o -perm /022 \) -print -quit)
+    [[ -z $unsafe ]] || fail "请检查 $unsafe，项目和管理脚本须由 root 持有且其他账号不可写。"
+  fi
   [[ $(id -un) =~ ^[a-z_][a-z0-9_-]*$ ]] || fail "请使用常规 Linux 用户名。"
 }
 
 # 只管理自己创建的站点和 unit。旧 Compose 站点使用不同的标记。
 check_managed() {
-  local path
+  local path owner
   for path in "$site" "$unit"; do
     [[ ! -L $path && ( ! -e $path || ( -f $path && $(admin head -n 1 "$path") == "# Managed by $project (native)" ) ) ]] ||
       fail "无法确认 $path 归属。旧版请按 DEPLOY.md 停机迁移。"
   done
   if [[ -f $unit ]]; then
-    grep -Fxq "User=$(id -un)" "$unit" || fail "请由原部署用户管理服务。"
+    [[ -f .env && -O .env && ! -L .env ]] || fail "请先核对 .env 的归属。"
+    owner=$(setting RUN_USER)
+    grep -Fxq "User=${owner:-$(id -un)}" "$unit" || fail "运行账号与现有服务不一致，请按 DEPLOY.md 停机迁移。"
   fi
 }
 
@@ -69,6 +84,7 @@ check_target() {
   done
   if [[ $1 != upgrade && ( -e $site || -e $unit ) ]]; then fail "已有部署，请核对后运行 upgrade.sh。"; fi
   if [[ ! -e $unit ]]; then
+    if systemctl is-active --quiet "$project.service"; then fail "同名服务仍在运行。"; fi
     fragment=$(systemctl show -p FragmentPath --value "$project.service")
     [[ -z $fragment ]] || fail "已有同名服务。"
   fi
@@ -84,10 +100,58 @@ check_target() {
 
 check_data_paths() {
   local path
-  for path in .env data data/AriaNg.zip "$config" data/downloads data/webui "$config"/{aria2.conf,native.conf,aria2.session,rclone.conf,script.conf,rclone.env}; do
+  for path in .env data data/runtime.env data/AriaNg.zip "$config" data/downloads data/webui "$config"/{aria2.conf,native.conf,aria2.session,rclone.conf,script.conf,rclone.env}; do
     [[ ! -L $path ]] || fail "请检查 $path，不能使用软链接。"
   done
+  if (( EUID == 0 )); then
+    for path in .env data data/webui data/AriaNg.zip; do
+      if [[ -e $path ]]; then
+        [[ -O $path && -z $(find "$path" -maxdepth 0 -perm /022 -print -quit) ]] ||
+          fail "$path 须由 root 持有且其他账号不可写。"
+      fi
+    done
+  fi
 }
+
+# 版本读取与服务使用同一组系统路径，不读个人 rclone 配置或 npm 环境。
+dependency_ready() {
+  local file=/usr/bin/$1 minimum=$2 output
+  [[ -x $file ]] || return 1
+  if [[ -z $minimum ]]; then return 0; fi
+  if [[ $1 == rclone ]]; then
+    output=$(env -i PATH=/usr/bin:/bin HOME=/nonexistent "$file" --config /dev/null version) || return 1
+  else
+    output=$("$file" --version) || return 1
+  fi
+  [[ $output =~ ([0-9]+\.[0-9]+(\.[0-9]+)?) ]] && dpkg --compare-versions "${BASH_REMATCH[1]}" ge "$minimum"
+}
+
+# 一键安装、手动安装、旧实例升级及单独安装 MCP 共用。apt 不安装系统 Node/npm。
+ensure_dependencies() (
+  (( EUID == 0 )) || return 0
+  umask 022
+  local spec cmd pkg minimum
+  local -a missing=() commands=(git:git:2.34 curl:curl jq:jq:1.6 setfacl:acl tar:tar gzip:gzip)
+  if [[ ${1:-} != mcp ]]; then
+    commands+=(ss:iproute2 openssl:openssl unzip:unzip rclone:rclone:1.53 aria2c:aria2:1.35)
+  fi
+  for spec in "${commands[@]}"; do
+    IFS=: read -r cmd pkg minimum <<<"$spec"
+    if ! dependency_ready "$cmd" "$minimum"; then missing+=("$pkg"); fi
+  done
+  for pkg in ca-certificates libstdc++6 libatomic1; do
+    if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || :) != 'install ok installed' ]]; then missing+=("$pkg"); fi
+  done
+  if (( ${#missing[@]} )); then
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "${missing[@]}" </dev/null
+    for spec in "${commands[@]}"; do
+      IFS=: read -r cmd pkg minimum <<<"$spec"
+      dependency_ready "$cmd" "$minimum" || fail "请检查发行版软件源和 $pkg ${minimum:+(最低版本 $minimum)}。"
+    done
+  fi
+  [[ -s /etc/ssl/certs/ca-certificates.crt ]] || fail "请修复 ca-certificates 证书库。"
+)
 
 require_caddy() {
   local main=$caddy_dir/Caddyfile
@@ -95,6 +159,7 @@ require_caddy() {
     [[ ! -d $caddy_dir/sites || ! -f $main || -L $caddy_dir || -L $caddy_dir/sites || -L $main ]]; then
     fail "请先按 keepraw/ops 初始化宿主机 Caddy。"
   fi
+  [[ $(caddy version) =~ ^v?2\. ]] && systemctl is-active --quiet caddy || fail "需要运行中的 Caddy 2。"
   [[ $(sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$main") == 'import sites/*.caddy' ]] ||
     fail "请核对 $main，只应包含 import sites/*.caddy。"
 }
@@ -133,6 +198,11 @@ read_webui() {
   [[ $webui_hash =~ $bcrypt ]] || fail "WebUI 哈希无效，请运行 bash upgrade.sh --reset-password。"
 }
 
+write_webui_env() {
+  awk '!/^(DOMAIN|WEBUI_PASSWORD_HASH)=/' .env
+  printf "DOMAIN=%s\nWEBUI_PASSWORD_HASH='%s'\n" "$domain" "$webui_hash"
+}
+
 prompt_password() {
   local LC_ALL=C.UTF-8
   local +x password confirmation
@@ -159,15 +229,19 @@ prompt_password() {
 
 # 不执行 .env。兼容旧版单引号密钥，拒绝重复或可注入多行配置的值。
 setting() {
-  local key=$1 value
-  [[ $(grep -Ec "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" .env) -le 1 ]] || fail ".env 中 $key 重复。"
-  value=$(sed -n "s/^$key=//p" .env)
+  local key=$1 value lines
+  lines=$(grep -Ec "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$settings_file" || :)
+  [[ $lines == 0 || ( $lines == 1 && $(grep -c "^$key=" "$settings_file") == 1 ) ]] ||
+    fail "请检查 $settings_file 中的 $key，只能写一行 KEY=值。"
+  value=$(sed -n "s/^$key=//p" "$settings_file")
   if [[ $value == \'*\' ]]; then value=${value:1:-1}; fi
   printf '%s' "$value"
 }
 
 read_settings() {
-  [[ -f .env && ! -L .env && -O .env ]] || fail "请检查 .env 的路径和归属。"
+  [[ -f $settings_file && ! -L $settings_file && -r $settings_file &&
+    ( -O $settings_file || ( $settings_file == data/runtime.env && $(stat -c %u "$settings_file") == 0 ) ) ]] ||
+    fail "请检查 $settings_file 的路径、权限和归属。"
   secret=$(setting ARIA2_RPC_SECRET)
   [[ -n $secret && $secret != *[[:space:][:cntrl:]]* ]] || fail "请检查 .env 中的 ARIA2_RPC_SECRET。"
   timezone=$(setting TZ)
@@ -178,12 +252,118 @@ read_settings() {
   [[ $bt == true || $bt == false ]] || fail "BT_ENABLED 只能为 true 或 false。"
 }
 
+# 仅接受本机已存在的普通账号。家目录来自 passwd，不用安装者的 HOME。
+validate_account() {
+  local entry uid gid minimum=1
+  [[ $run_user =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && $run_user != "$caddy_user" ]] ||
+    fail "请输入已有的普通账号，不能使用 Caddy 账号。"
+  entry=$(getent passwd "$run_user") || fail "找不到运行账号 $run_user。"
+  IFS=: read -r _ _ uid gid _ run_home _ <<<"$entry"
+  if [[ -r /etc/login.defs ]]; then minimum=$(awk '$1=="UID_MIN" {print $2; exit}' /etc/login.defs); fi
+  [[ $uid != 0 && $uid != 65534 && $gid != 0 && $uid -ge ${minimum:-1} &&
+     $(id -u "$run_user") == "$uid" && $(id -g "$run_user") == "$gid" ]] ||
+    fail "请选择已有的普通账号，不能使用 root 或系统账号。"
+  [[ $run_home =~ ^/[a-zA-Z0-9_./-]+$ && -d $run_home && $(realpath -e -- "$run_home") == "$run_home" ]] ||
+    fail "请核对运行账号的家目录。"
+}
+
+read_account() {
+  run_user=$(setting RUN_USER)
+  rclone_mode=$(setting RCLONE_MODE)
+  if [[ ${1:-} == --prepare ]]; then
+    run_user=$(id -un)
+    rclone_mode=local
+  elif [[ -n $run_user ]]; then
+    validate_account
+    rclone_mode=${rclone_mode:-user}
+    [[ $rclone_mode == user || $rclone_mode == project ]] || fail "RCLONE_MODE 应为 user 或 project。"
+  else
+    # 旧版部署、Docker 迁移和恢复继续使用原属主与项目授权。
+    [[ -z $rclone_mode || $rclone_mode == project ]] || fail "请核对 .env 中的 RUN_USER。"
+    run_user=$(id -un)
+    rclone_mode=project
+  fi
+}
+
+as_service() {
+  if [[ $run_user == "$(id -un)" ]]; then
+    "$@"
+  else
+    (( EUID == 0 )) || fail "切换账号需由 root 操作。"
+    runuser -u "$run_user" -- env -i PATH=/usr/bin:/bin HOME="$run_home" LANG=C.UTF-8 "$@"
+  fi
+}
+
+# data 与站点由管理员控制，运行账号只能写配置和下载子目录。
+check_storage() {
+  local path
+  [[ -O data && ! -L data && -d data ]] || fail "请检查 data 的属主。"
+  for path in "$config" data/downloads; do
+    [[ -d $path && ! -L $path && $(stat -c %u "$path") == "$(id -u "$run_user")" ]] ||
+      fail "$path 属主与运行账号不一致，请按 DEPLOY.md 核对数据。"
+  done
+  if [[ $run_user != "$(id -un)" ]]; then
+    setfacl -m "u:$run_user:--x" data
+    as_service test -r "$base/run.sh" && as_service test -x "$base/upload.sh" ||
+      fail "请检查 $run_user 对项目路径和脚本的访问权限。"
+  fi
+}
+
+# 用户服务只读取运行所需的字段，管理用的 .env 和网页密码哈希保留给 root。
+read_runtime() {
+  if [[ $PWD == "$base" && ! -O . ]]; then
+    settings_file=data/runtime.env
+  else
+    require_user
+  fi
+  [[ -O $config && -O data/downloads ]] || fail "请用下载服务的运行账号执行。"
+  check_data_paths
+  read_settings
+  if [[ $PWD == "$base" ]]; then
+    run_user=$(setting RUN_USER)
+    [[ -z $run_user || $run_user == "$(id -un)" ]] || fail "运行账号不匹配。"
+    rclone_mode=$(setting RCLONE_MODE)
+    rclone_mode=${rclone_mode:-project}
+  else
+    rclone_mode=local
+  fi
+  resolve_rclone
+}
+
+resolve_rclone() {
+  rclone_file=$PWD/$config/rclone.conf
+  case $rclone_mode in
+    user)
+      [[ $HOME == "$(getent passwd "$(id -un)" | cut -d: -f6)" ]] || fail "请使用运行账号的家目录。"
+      rclone_file=$HOME/.config/rclone/rclone.conf
+      [[ ! -L $HOME/.config && ! -L $HOME/.config/rclone && ! -L $rclone_file ]] ||
+        fail "请使用真实的 rclone 配置目录和文件。"
+      [[ -f $rclone_file || ! -f $HOME/.rclone.conf ]] ||
+        fail "检测到旧路径 ~/.rclone.conf，请先迁至 ~/.config/rclone/rclone.conf 或选择项目授权。"
+      ;;
+    local)
+      if [[ ! -e $rclone_file ]]; then
+        local file
+        file=${RCLONE_CONFIG:-$(rclone config file 2>/dev/null | tail -n 1 || :)}
+        if [[ -s $file ]]; then rclone_file=$file
+        elif [[ -s $HOME/.rclone.conf ]]; then rclone_file=$HOME/.rclone.conf
+        fi
+      fi ;;
+    project) ;;
+    *) fail "未知 rclone 配置来源。" ;;
+  esac
+}
+
 project_rclone() {
-  rclone --config "$PWD/$config/rclone.conf" "$@"
+  if [[ $rclone_mode == local ]]; then
+    rclone --config "$rclone_file" "$@"
+  else
+    env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 rclone --config "$rclone_file" --ask-password=false "$@"
+  fi
 }
 
 list_remotes() {
-  remotes=$(project_rclone listremotes 2>/dev/null) || fail "无法启动 rclone 或读取项目配置。"
+  remotes=$(project_rclone listremotes 2>/dev/null) || fail "无法启动 rclone 或读取所选配置。"
 }
 
 read_remote() {
@@ -198,8 +378,75 @@ read_remote() {
 check_remote() {
   if [[ -z $remote || $remote == *:* || $remote == *[[:cntrl:]]* ]] ||
     ! grep -Fxq -- "$remote:" <<<"$remotes"; then
-    fail "所选 remote 不在项目 rclone.conf 中，请核对名称和 script.conf。"
+    fail "所选 remote 不在当前 rclone 配置中，请核对名称和 script.conf。"
   fi
+}
+
+select_remote() {
+  if [[ -e $config/script.conf ]]; then
+    read_remote
+    return
+  fi
+  if [[ -z $remotes ]]; then
+    echo "请在私密终端用 n 新建 OneDrive remote，完成授权、保存后用 q 退出。"
+    project_rclone config </dev/tty >/dev/tty 2>&1 || fail "配置失败，请在交互终端中完成 OneDrive 授权。"
+    [[ -s $rclone_file ]] || fail "未找到有效的 rclone.conf。"
+    chmod 600 "$rclone_file"
+    list_remotes
+    [[ -n $remotes ]] || fail "请在所选配置中配置 remote。"
+  fi
+  if [[ $remotes == *$'\n'* ]]; then
+    printf '可用的 remote：\n%s\n' "$remotes" >/dev/tty || fail "有多个 remote，请在交互终端中指定一个。"
+    IFS= read -r -p "请输入上传用的 remote 名称，不带冒号：" remote </dev/tty 2>/dev/tty ||
+      fail "无法读取 remote 名称。"
+    return
+  fi
+  remote=${remotes%:}
+}
+
+# 先切换账号，再解析用户可写的 rclone 配置。参数独立传递，不拼接 shell 命令。
+remote_as_user() {
+  as_service /bin/bash -c 'set -euo pipefail; source ./lib.sh; configure_remote "$@"' _ "$@"
+}
+
+configure_remote() {
+  if [[ $1 != verify ]]; then
+    [[ -O $config && -O data/downloads ]] || fail "请用下载服务的运行账号配置远端。"
+    check_data_paths
+  fi
+  local rclone_mode=$2 remotes
+  resolve_rclone
+  if [[ $rclone_mode == project ]]; then export HOME="$PWD/$config"; fi
+  if [[ $1 == prepare && $rclone_mode == user ]]; then mkdir -p "$HOME/.config/rclone"; fi
+  remotes=''
+  if [[ -e $rclone_file || $1 != prepare ]]; then
+    [[ -f $rclone_file && ! -L $rclone_file && -O $rclone_file && -r $rclone_file &&
+       -w $rclone_file && -w ${rclone_file%/*} ]] || fail "请检查运行账号的 rclone 配置及目录读写权限。"
+    list_remotes
+  fi
+  if [[ $1 == verify ]]; then
+    remote=$3
+    check_remote
+    project_rclone lsd -- "$remote:" >/dev/null 2>&1 || fail "无法访问新账号的 remote，请先核对授权。"
+    return
+  fi
+  if [[ $1 == check ]]; then
+    [[ -r $config/script.conf && -w $config && -w data/downloads ]] || fail "请检查配置和下载目录的权限。"
+    read_remote
+    check_remote
+    return
+  fi
+  chmod 700 "$config" data/downloads
+  if [[ -e $rclone_file && $rclone_file == "$PWD/$config/rclone.conf" ]]; then chmod 600 "$rclone_file"; fi
+
+  select_remote
+  check_remote
+  project_rclone lsd -- "$remote:" >/dev/null 2>&1 || fail "无法访问所选 remote，请检查授权。"
+  if [[ ! -e $config/script.conf ]]; then
+    project_rclone mkdir -- "$remote:RemoteDownloads" >/dev/null 2>&1 || fail "创建远端目录失败。"
+    printf 'drive-name=%s\ndrive-dir=/RemoteDownloads\n' "$remote" >"$config/script.conf"
+  fi
+  chmod 600 "$config/script.conf"
 }
 
 # 认证参数只走管道。对任务只请求钩子需要的字段。
@@ -354,8 +601,7 @@ update_site() (
   else
     if (( save_webui )); then
       env_tmp=$(mktemp .env.tmp.XXXXXXXX)
-      awk '!/^(DOMAIN|WEBUI_PASSWORD_HASH)=/' .env >"$env_tmp"
-      printf "DOMAIN=%s\nWEBUI_PASSWORD_HASH='%s'\n" "$domain" "$webui_hash" >>"$env_tmp"
+      write_webui_env >"$env_tmp"
     fi
     write_site "$assets" | admin install -m 640 -g "$caddy_user" /dev/stdin "$tmp/new"
     if (( had_site )); then
@@ -374,13 +620,24 @@ update_site() (
 )
 
 install_service() {
-  # unit 由管理员安装，ExecStart 及其子进程以调用账号运行。
   [[ -x ./upload.sh ]] || fail "请检查 upload.sh 的执行权限。"
-  local filter=''
+  local filter='' home_filter='' tmp
   if [[ $bt == true ]]; then filter='/^SocketBindDeny=/d'; fi
-  sed -e "s/^User=.*/User=$(id -un)/" -e "$filter" keepraw-download.service |
+  if [[ $run_user != "$(id -un)" ]]; then
+    tmp=$(mktemp data/.runtime.XXXXXXXX)
+    printf "RUN_USER=%s\nRCLONE_MODE=%s\nARIA2_RPC_SECRET='%s'\nTZ=%s\nBT_ENABLED=%s\n" \
+      "$run_user" "$rclone_mode" "$secret" "$timezone" "$bt" >"$tmp"
+    setfacl -m "u:$run_user:r--" "$tmp"
+    mv -T "$tmp" data/runtime.env
+  fi
+  if [[ $rclone_mode == user ]]; then
+    home_filter="s|^ProtectHome=.*|ProtectHome=tmpfs\nEnvironment=HOME=$run_home\nBindPaths=$run_home/.config/rclone|"
+  fi
+  sed -e "s/^User=.*/User=$run_user/" -e "$filter" -e "$home_filter" keepraw-download.service |
     admin install -m 644 /dev/stdin "$unit"
   admin systemctl daemon-reload
+  [[ $(systemctl show -p User --value "$project.service") == "$run_user" ]] ||
+    fail "systemd 加载的账号不匹配，请检查服务覆盖配置。"
   admin systemctl enable "$project.service"
   admin systemctl restart "$project.service"
 }
@@ -417,6 +674,10 @@ start_project() (
   trap cleanup_start EXIT
   build_webui "$assets"
   if [[ -z ${1:-} ]]; then
+    if (( EUID == 0 )); then
+      source ./mcp.sh
+      sync_mcp
+    fi
     if [[ ! -f $unit ]]; then fresh=1; fi
     install_service
   fi

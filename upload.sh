@@ -3,11 +3,9 @@
 set -euo pipefail
 cd -P -- "$(dirname -- "$0")"
 source ./lib.sh
-require_user
 [[ ( $# == 1 || $# == 3 ) && $1 =~ ^[a-fA-F0-9]{16}$ ]] || fail "请传入任务 GID。"
 gid=$1
-check_data_paths
-read_settings
+read_runtime
 read_remote
 list_remotes
 check_remote
