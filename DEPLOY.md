@@ -25,7 +25,21 @@
 
 ## 首次部署
 
+### 系统要求
+
+| 项目 | 要求和来源 |
+| --- | --- |
+| 主机 | Debian 12/13 或 Ubuntu 22.04/24.04/26.04 LTS，amd64 或 arm64，systemd、Bash、apt、runuser、可执行且支持 POSIX ACL 的 `/opt` |
+| 网络 | 域名解析到本机，公网 TCP 80/443 可用。部署需访问软件源、GitHub、nodejs.org、registry.npmjs.org 和网盘 |
+| 主机工具 | 引导需要 curl 和 CA 证书。安装器补齐 Git ≥ 2.34、jq ≥ 1.6、aria2 ≥ 1.35、rclone ≥ 1.53、OpenSSL、unzip、acl、iproute2、tar、gzip、libstdc++6、libatomic1 |
+| 网页 | 宿主机 Caddy 2，首次可由 apt 安装。AriaNg 1.3.15 由脚本下载并校验 |
+| MCP | [aria2-mcp 固定提交](https://github.com/iavjkae/aria2-mcp/tree/7f8599303a57e2cb10b79cc269e1da831c983ebc)，[私有 Node.js 24.24.0](https://nodejs.org/en/blog/release/v24.24.0)，锁定 TypeScript 5.9.3、MCP SDK 1.32.1、Zod 3.25.76 |
+
+主机已有 Node 20、npm 9、nvm 或没有 Node 均可。安装时用私有 Node 随附的 npm 按上游锁文件安装和编译，保留本地 Node 和生产依赖。启动无需联网安装、调用 npx 或加载登录 Shell。Magpie 和 OpenClaw 客户端按需自行部署。
+
 ### 一键安装
+
+仅有 root 的主机先用 `adduser` 创建普通账号。精简系统在 /root 运行 `apt-get update && apt-get install -y curl ca-certificates`。管道末尾可用 `bash -s -- --user "$account"` 预选已有账号，手动入口也接受 `bash install.sh --user "$account"`。
 
 适用于使用 systemd 的 Debian 12/13、Ubuntu 22.04/24.04/26.04 LTS，amd64 或 arm64。需要 curl、runuser、可用的发行版软件源和支持 POSIX ACL 的文件系统。先将完整域名解析到本机，检查 IPv4 和 IPv6 记录，放通 TCP 80、443。不要开放 8140、8141。
 
@@ -35,7 +49,7 @@
 (set -o pipefail && curl -fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh | bash)
 ```
 
-1. 脚本检查项目目录、站点和端口，通过 apt 补齐工具，克隆 `main`。全新服务器只在本次新装的 Caddy 仍使用默认欢迎页时初始化主配置。已有 Caddy 2 必须由 systemd 管理，主配置仅含 `import sites/*.caddy`。不要为本项目单独安装 Docker。若发行版没有 Caddy 包，先按 [Caddy 官方说明](https://caddyserver.com/docs/install#debian-ubuntu-raspbian) 安装，按上述规范准备好主配置和 sites 目录再运行。
+1. 脚本检查项目目录、站点和端口，通过 apt 补齐工具，克隆 `main`。全新服务器调用 [ops 初始化脚本](https://github.com/keepraw/ops/blob/c12751acce5533af223ee26fe0ab863e3ead346e/host/bootstrap.sh) 的 `--caddy-only`，先校验摘要，项目不写主配置。已有 Caddy 2 必须由 systemd 管理，主配置仅含 `import sites/*.caddy`。不要为本项目单独安装 Docker。全新服务器需能访问 Caddy 官方软件源。
 2. 选择已有普通账号，输入域名和两次 WebUI 密码（至少 9 个字符，最多 72 字节）。密码不符合要求或两次输入不一致时，只需重新输入密码。安装器自动生成 RPC 密钥。已有 rclone 远端只有一个时直接使用，有多个时按提示输入名称。没有远端时按 `n` 新建 OneDrive 远端，按提示授权、保存并用 `q` 退出。
 3. 脚本验证远端、创建 `RemoteDownloads`，下载并校验 [AriaNg 1.3.15](https://github.com/mayswind/AriaNg/releases/tag/1.3.15) 压缩包。以 MCP 账号构建并发布本地 MCP，输出不含密钥的 Magpie 配置。安装和启动 systemd 服务，确认 RPC 认证成功后才发布 Caddy 站点。服务开机自动启动，注销 SSH 不影响运行。
 4. 打开安装后显示的 HTTPS 地址，用 `admin` 和刚设置的密码登录。允许浏览器使用站点存储。AriaNg 通过同域 `wss://域名/jsonrpc` 连接，密钥在内存中使用，网页内无需填写。
@@ -64,18 +78,109 @@ mkdir -m 755 /opt/keepraw-download &&
 
 ### MCP 安装与维护
 
-[Magpie 表单和 JSON](README.md#在-magpie-中接入)使用 `/opt/keepraw-download/mcp.sh run`。该命令由 Magpie 启动，无需新增系统服务。安装器检查运行账号、脚本访问权限及依赖，在 `.mcp/release.XXXXXXXX/app/` 使用临时 HOME 和干净的 PATH，按 [mcp-build.sh](mcp-build.sh) 中的架构和 SHA-256 获取私有 Node。Git 获取指定提交，只提取构建所需源码、配置、许可和锁文件。部署阶段禁用 npm 生命周期脚本，显式运行锁定版本的编译器，再按锁文件仅安装生产依赖。
+[Magpie 表单和 JSON](#在-magpie-中接入)使用 `/opt/keepraw-download/mcp.sh run`。该命令由 Magpie 启动，无需新增系统服务。安装器检查运行账号、脚本访问权限及依赖，在 `.mcp/release.XXXXXXXX/app/` 使用临时 HOME 和干净的 PATH，按 [mcp-build.sh](mcp-build.sh) 中的架构和 SHA-256 获取私有 Node。Git 获取指定提交，只提取构建所需源码、配置、许可和锁文件。部署阶段禁用 npm 生命周期脚本，显式运行锁定版本的编译器，再按锁文件仅安装生产依赖。
 
 `.mcp/current` 指向已发布目录。构建失败不会切换链接。完成构建后，root 用 ACL 给 MCP 账号单独开放 `rpc.secret` 读取权限。启动入口清空继承环境，使用绝对路径加载本地 Node、[RPC 配置](mcp-env.mjs)及上游 `dist/index.js`。先用当前密钥请求 `aria2.getVersion`，失败时向 stderr 报错并退出，stdout 留给协议。MCP 不使用 Magpie 的 HOME、npm 缓存或登录 Shell 中设置的密钥。
 
 - 单独部署或更新用 `bash mcp.sh install [普通账号]`。显式指定的账号保存为 `MCP_USER`。旧 root 实例首次启用必须指定。构建脚本、账号、架构、密钥相同且关键文件可读时复用。强制重建用 `bash mcp.sh reinstall`。
 - 先在 Magpie 断开服务器，再执行 `bash mcp.sh uninstall` 删除本项目的 MCP 文件并记录 `MCP_USER=-`。不会清理用户自己安装的 npm 包、缓存或 Magpie 配置。停用或换账号无法撤销已知密钥，撤权时应按下文轮换 RPC 密钥。
 
+### 在 Magpie 中接入
+
+Magpie 后台须在**同一主机、同一网络命名空间**，以获授权的普通账号启动。网页可以在其他电脑上打开。安装器不会写入 Magpie 的资源库。
+
+1. 打开 **资源库 → MCP 服务器**，启用 **MCP 路由**。已有 `aria2` 条目就编辑它，删除旧的 npx 命令、参数及环境变量。否则选 **添加服务器**。
+2. 切到 **JSON**，粘贴下方完整内容。安装器也会根据实际项目路径生成 `/opt/keepraw-download/.mcp/current/magpie.json`。
+
+```json
+{
+  "mcpServers": {
+    "aria2": {
+      "type": "stdio",
+      "command": "/opt/keepraw-download/mcp.sh",
+      "args": ["run"],
+      "env": {}
+    }
+  }
+}
+```
+
+3. 如果使用表单，按下表填写。保存后启用服务器，更新旧条目时点 **重新连接**。
+
+| 字段 | 填写内容 |
+| --- | --- |
+| 名称 | `aria2` |
+| 运行方式 | 命令（stdio） |
+| 命令行 | `/opt/keepraw-download/mcp.sh run`。若分两栏，命令填绝对路径，参数只填 `run` |
+| 环境变量、工作目录、URL | 留空 |
+| 经过 MCP 路由 | 开启。保持运行可用默认值 |
+| Agent | 只勾选可信客户端。此命令使用本机文件，建议关闭同步到其他电脑 |
+
+4. 请 Agent「用 aria2 查询版本和当前下载任务」。上游提供 `aria2_get_version`、`aria2_list` 等工具，[Magpie 路由](https://github.com/yetone/magpie/blob/main/docs/subsystems/mcp-router.md)可能显示为 `aria2__aria2_get_version`。添加任务时保留默认下载目录，指定到其他目录的文件不会自动上传。
+
+**RPC 密钥能控制全部下载任务。** Magpie 的通用路由入口可提供所有已启用服务器的工具，请限制入口和网关密钥的使用范围。不要把带敏感参数的下载链接、Cookie 或令牌贴进共享日志。
+
+### 已有实例
+
+**已用 root 部署、Magpie 使用普通账号，只想解决 MCP 启动问题**，由 root 在备份后执行以下命令。将 `account` 设为实际的 Magpie 运行账号。只安装本地 MCP，无需重启下载服务或改动个人 Node。
+
+```bash
+cd /opt/keepraw-download && git pull --ff-only && bash mcp.sh install "$account"
+```
+
+再按上面的步骤替换 Magpie 的旧条目。旧 root 实例的 RPC 权限较高，只能授权给可信账号。建议按[切换运行账号](DEPLOY.md#切换运行账号)将下载服务迁移到普通账号。普通升级保留原账号与授权。
+
+### 更新、重装和卸载
+
+以下命令由 root 在 `/opt/keepraw-download` 中按需执行。更新前暂停任务并[备份](DEPLOY.md#备份)。更新后在 Magpie 重新连接。不要重复运行首次安装命令。
+
+| 操作 | 命令与效果 |
+| --- | --- |
+| 更新全部 | `git pull --ff-only && bash upgrade.sh`，重启下载服务，按配置同步 MCP |
+| 只更新 MCP | `git pull --ff-only && bash mcp.sh install`，相同版本且文件完整时复用 |
+| 重装 MCP | `bash mcp.sh reinstall`，在新目录重新获取并编译，成功后替换 |
+| 只卸载 MCP | 先从 Magpie 断开并删除条目，再执行 `bash mcp.sh uninstall`，后续升级保持停用。重新启用执行 `bash mcp.sh install "$account"` |
+| 重置网页密码 | `bash upgrade.sh --reset-password` |
+| 下线整个项目 | 先断开 MCP，再执行 `bash uninstall.sh`。移除站点、服务、私有 Node 及 MCP，保留仓库、`.env` 和 `data/` |
+| 从保留的数据重新部署 | `bash upgrade.sh`，按保留的配置重新生成服务、站点及已启用的 MCP |
+
+### OpenClaw 接入 MCP
+
+已通过 Magpie 路由分配给 OpenClaw 时，无需重复配置。直接接入时，OpenClaw 须使用获授权的 MCP 账号。将以下条目合并到该账号的 `~/.openclaw/openclaw.json`，保留已有服务器。
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "aria2": {
+        "command": "/opt/keepraw-download/mcp.sh",
+        "args": ["run"]
+      }
+    }
+  }
+}
+```
+
+重启 OpenClaw Gateway 后，可用 `openclaw mcp doctor aria2 --probe` 查看工具列表。其他账号的可信客户端也可以通过已有的 RPC 接口接入，只提供所需密钥，不共享整个 `.env`。
+
+### 常见问题
+
+| 现象 | 处理 |
+| --- | --- |
+| 提示 root 或 sudo | 一键安装要在 root 终端运行。日常使用无需 sudo。确认使用了当前仓库的脚本 |
+| `/opt/keepraw-download` 已存在 | 首次配置中断、尚未创建 `data/config/script.conf` 且无旧服务或会话时，在原目录执行 `bash install.sh`。已有远端配置、MCP 构建中断或原生服务已部署时执行 `bash upgrade.sh`。不要删除目录 |
+| 找不到 npx，或 GitHub 返回 200 后退出 1 | 旧命令要临时安装和编译，HTTP 200 只说明源码请求成功。按「已有实例」安装并替换为本地命令，移除重复的旧条目 |
+| Node 校验、GitHub、npm ci 或 TypeScript 阶段失败 | 记录安装器报告的失败阶段，检查出站 HTTPS、CA、磁盘和内存。不要跳过校验或升级全局 npm。解决后按安装状态续装或重装 MCP |
+| `Permission denied`、文件缺失、终端能用但后台失败 | 核对 Magpie 后台账号、`/opt` 的执行权限和服务沙箱是否可见项目目录。确认未禁用本地命令。账号不同可用 `bash mcp.sh install 实际账号` 重新指定 |
+| 8141 不可达或 RPC 认证失败 | 用 root 查看 `systemctl status keepraw-download` 和 `journalctl -u keepraw-download -n 50`。确认同机回环可达，密钥轮换后完成升级并重新连接。不要在 Magpie 填写网页密码或远程 URL |
+| 没有工具 | 检查路由、服务器开关、Agent 勾选和工具开关。查看 Magpie 中的启动错误，下载服务就绪后重新连接 |
+| 上传失败 | 检查运行账号的授权、目标目录和配额。按[运维说明](DEPLOY.md#验收与运维)处理本地保留文件 |
+
 ### 从 Docker 版迁移
 
 旧版必须先用原版本停机，不能直接 `git pull` 后并行启动。以下示例针对原目录为 `/opt/keepraw-download` 的 Compose 部署。记下原版本、站点、域名、BT 选项、远端和下载队列。暂停新任务并等待上传结束，预留足够的复制空间。原目录及备份均应保留到验收完成。
 
-1. 由原部署管理员在旧目录执行 `docker compose stop`，冷备份 `.env`、`data/`、原站点和版本。确认备份可用后，用**旧版本**的 `bash uninstall.sh` 撤下站点和容器。确认没有其他同名容器、自动重启任务或残留转发。将旧目录移到单独的回退路径，例如 `/opt/keepraw-download-rollback`，先确认目标不存在。
+1. 由原部署管理员在旧目录执行 `docker compose stop`，冷备份 `.env`、`data/`和版本，记录站点生成方式。确认备份可用后，用**旧版本**的 `bash uninstall.sh` 撤下站点和容器。确认没有其他同名容器、自动重启任务或残留转发。将旧目录移到单独的回退路径，例如 `/opt/keepraw-download-rollback`，先确认目标不存在。
 2. 将冷备份中的 `.env` 和 `data/` 解包到空的 `/opt/keepraw-download-docker`，由 root 持有，目录和配置文件不能让其他账号写入。使用 root 执行 `tar --no-same-owner --keep-old-files -xpf 备份文件 -C /opt/keepraw-download-docker`。归档须来自可信的停机备份，不要调整原件的属主。
 3. 按“手动安装”的第一组命令安装依赖，克隆新仓库。**跳过授权和 install.sh**。在新目录以 root 运行以下命令。
 
@@ -121,17 +226,17 @@ git rev-parse HEAD
 git pull --ff-only && bash upgrade.sh
 ```
 
-完整升级先补齐依赖、检查远端名称并同步已启用的 MCP，再重建服务配置并重启。Magpie 需重新连接。只改域名用 `bash upgrade.sh --site-only`，重置密码用 `bash upgrade.sh --reset-password`。后两项要求服务正在运行，不重启下载。先验证 Caddy 配置并重载，成功后再保存交互输入的哈希。失败时回退站点，代码、已发布的 MCP 和已重启的服务不会自动回退。若原配置也无法重载，请限制公网访问并检查 Caddy。轮换 RPC 密钥时先断开客户端并执行 `bash uninstall.sh`，在 `.env` 中更换为新的随机密钥，再执行 `bash upgrade.sh`。MCP 将获得新密钥，直接使用 RPC 的其他客户端需单独更新。
+完整升级先补齐依赖、核对实际 rclone 配置路径和远端访问并同步已启用的 MCP，再重建服务配置并重启。Magpie 需重新连接。只改域名用 `bash upgrade.sh --site-only`，重置密码用 `bash upgrade.sh --reset-password`。后两项要求服务正在运行，不重启下载。先验证 Caddy 配置并重载，成功后再保存交互输入的哈希。失败时回退站点，代码、已发布的 MCP 和已重启的服务不会自动回退。若原配置也无法重载，请限制公网访问并检查 Caddy。轮换 RPC 密钥时先断开客户端并执行 `bash uninstall.sh`，在 `.env` 中更换为新的随机密钥，再执行 `bash upgrade.sh`。MCP 将获得新密钥，直接使用 RPC 的其他客户端需单独更新。
 
 ### 切换运行账号
 
-仅适用于使用项目授权的旧原生 root 实例。先记录版本、服务账号、远端和目标路径。确认新账号的 `~/.config/rclone/rclone.conf` 已有对应授权。暂停提交，等待上传结束，按下节完成停机备份，确认有足够空间复制下载文件。在 Magpie 断开 MCP。由 root 执行，示例把下载服务切换到 `dev`。
+仅适用于使用项目授权的旧原生 root 实例。先记录版本、服务账号、远端和目标路径。确认新账号的 `~/.config/rclone/rclone.conf` 已有对应授权。暂停提交，等待上传结束，按下节完成停机备份，确认有足够空间复制下载文件。在 Magpie 断开 MCP。由 root 执行，先将 `account` 设为已核实的目标普通账号。
 
 ```bash
 cd /opt/keepraw-download &&
   git pull --ff-only &&
   bash uninstall.sh &&
-  bash migrate-user.sh dev
+  bash migrate-user.sh "$account"
 ```
 
 若新账号的远端名不同，在账号后加远端名（不带冒号）。脚本核对停机状态和新授权，只转交下载目录副本、队列及目标设置，保留域名、密码哈希和 RPC 密钥。旧 `.env` 和整个 `data/` 留在打印的 root 私有 `.migration.XXXXXXXX` 目录，旧的 rclone 凭据不会转给新账号。核对目标路径、队列和 `MCP_USER` 后执行 `bash upgrade.sh`。完成上方验收和备份恢复确认后再处理旧副本。
@@ -140,7 +245,7 @@ cd /opt/keepraw-download &&
 
 ## 备份
 
-先暂停任务、等待上传结束。将以下命令作为一组在 root 的 Bash 中运行。备份包含令牌和会话，归档要加密并异机保存，定期试解包。OneDrive 已有文件须另行保护。个人 rclone 授权不在项目归档内，另行加密备份或重新授权。MCP 的安装文件和密钥副本在恢复时重新生成。
+每日及变更前冷备。本地备份目录须在加密存储上。先暂停任务、等待上传结束。将以下命令作为一组在 root 的 Bash 中运行。备份包含令牌和会话，归档要加密并异机保存，定期试解包。OneDrive 已有文件须另行保护。个人 rclone 授权不在项目归档内，另行加密备份或重新授权。MCP 的安装文件和密钥副本在恢复时重新生成。
 
 ```bash
 (
@@ -159,7 +264,7 @@ cd /opt/keepraw-download &&
 
 1. 用 root 准备原生依赖和符合规范的 Caddy，确认旧实例已停止，原普通账号、家目录及 MCP 账号均已就绪。
 2. 按“手动安装”将记录的版本克隆到空的 `/opt/keepraw-download`，不要执行首次安装脚本。
-3. 在项目目录用 root 运行 `tar --keep-old-files --no-same-owner -xpf 可信归档路径`，恢复 `.env` 和数据，检查权限与会话路径。归档解包后文件归 root，在任何普通账号可写入前，核对无链接、特殊文件及可疑钩子。`chmod 600 .env` 并执行 `chmod 700 data data/config data/downloads`。新版 `RUN_USER` 非空时，仅对可信的离线副本执行 `chown -R dev: data/config data/downloads`（换成实际运行账号），不要改变项目和 `data` 父目录的属主。个人授权模式由该账号先恢复或重新配置原远端。
+3. 在项目目录用 root 运行 `tar --keep-old-files --no-same-owner -xpf 可信归档路径`，恢复 `.env` 和数据，检查权限与会话路径。归档解包后文件归 root，在任何普通账号可写入前，核对无链接、特殊文件及可疑钩子。`chmod 600 .env` 并执行 `chmod 700 data data/config data/downloads`。新版 `RUN_USER` 非空时，仅对可信的离线副本执行 `chown -R "$account": data/config data/downloads`（换成实际运行账号），不要改变项目和 `data` 父目录的属主。个人授权模式由该账号先恢复或重新配置原远端。
 4. 执行 `bash upgrade.sh` 安装和启动原生服务。
 5. 同一脚本会校验 RPC、重新生成站点、验证并重载 Caddy。确认服务运行账号、站点和回环监听。
 6. 将域名解析到新服务器，核对 HTTPS 登录、下载及上传结果后再恢复任务。

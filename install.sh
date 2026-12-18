@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ -z ${BASH_SOURCE[0]:-} ]]; then
-  echo "管道安装请使用 README.md 中的 bootstrap.sh。install.sh 需要完整仓库。" >&2
+  echo "管道安装请使用 DEPLOY.md 中的 bootstrap.sh。install.sh 需要完整仓库。" >&2
   exit 1
 fi
 cd -P -- "$(dirname -- "$0")"
 source ./lib.sh
 
-[[ $# == 0 || ( $# == 1 && $1 == --prepare ) ]] || fail "请运行 bash install.sh [--prepare]。"
+requested=''
+if [[ $# == 2 && $1 == --user && -n $2 ]]; then
+  requested=$2
+  shift 2
+fi
+[[ $# == 0 || ( $# == 1 && $1 == --prepare ) ]] || fail "请运行 bash install.sh [--user 普通账号 | --prepare]。"
 if [[ $# == 0 ]]; then
   (( EUID == 0 )) || fail "首次部署请在 root 终端执行 cd $base && bash install.sh。"
 else
@@ -35,9 +40,13 @@ if [[ ! -e .env && ! -L .env ]]; then install -m 600 .env.example .env; fi
 chmod 600 .env
 if [[ $# == 0 ]]; then
   run_user=$(setting RUN_USER)
+  [[ -z $requested || -z $run_user || $requested == "$run_user" ]] || fail "已有运行账号，切换须先停机迁移。"
   if [[ -z $run_user ]]; then
-    IFS= read -r -p "请输入下载和上传使用的普通账号：" run_user </dev/tty 2>/dev/tty ||
+    run_user=$requested
+    if [[ -z $run_user ]]; then
+      IFS= read -r -p "请输入下载和上传使用的普通账号：" run_user </dev/tty 2>/dev/tty ||
       fail "无法读取终端，请在 .env 填写 RUN_USER。"
+    fi
     validate_account
     sed -i '/^RUN_USER=/d' .env
     printf '\nRUN_USER=%s\n' "$run_user" >>.env

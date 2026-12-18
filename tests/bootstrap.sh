@@ -8,10 +8,17 @@ export sandbox SHELL=/bin/bash
 bin=$sandbox/bin
 base=$sandbox/opt/keepraw-download
 install_command='(set -o pipefail && curl -fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh | bash)'
-for doc in README.md DEPLOY.md; do
-  grep -Fxq "$install_command" "$doc"
-done
+grep -Fxq "$install_command" DEPLOY.md
 mkdir -p "$sandbox"/{opt,etc,bin,systemd}
+grep -Fq 'DEPLOY.md' README.md
+cat >"$sandbox/ops" <<'OPS'
+set -eu
+[[ $1 == --caddy-only ]]
+mkdir -p "$sandbox/etc/caddy/sites"
+cp "$sandbox/bin/mock" "$sandbox/bin/caddy"
+echo 'import sites/*.caddy' > "$sandbox/etc/caddy/Caddyfile"
+echo ops >> "$sandbox/calls"
+OPS
 for cmd in bash cat cp flock grep id install mkdir mktemp rm sed sha256sum tr; do
   ln -s "$(command -v "$cmd")" "$bin/$cmd"
 done
@@ -24,6 +31,8 @@ EOF
 sed -e "s|^parent=.*|parent=$sandbox/opt|" -e "s|^etc=.*|etc=$sandbox/etc|" \
   -e "s|/run/systemd/system|$sandbox/systemd|" -e 's/ EUID == 0/ mock_uid == 0/' \
   bootstrap.sh >"$sandbox/bootstrap.sh"
+checksum=$(sha256sum "$sandbox/ops")
+sed -i "s/^  local digest=.*/  local digest=${checksum%% *}/" "$sandbox/bootstrap.sh"
 export mock_uid=0
 cat >"$bin/mock" <<'EOF'
 #!/bin/bash
@@ -31,6 +40,11 @@ set -eu
 case ${0##*/} in
   dpkg) [[ $* == --print-architecture ]]; echo "${arch:-amd64}" ;;
   curl)
+    if [[ $# == 6 && $4 == https://raw.githubusercontent.com/keepraw/ops/*/host/bootstrap.sh && $5 == -o ]]; then
+      cp "$sandbox/ops" "$6"
+      if [[ -e $sandbox/bad-ops ]]; then echo tampered >> "$6"; fi
+      exit 0
+    fi
     [[ $* == '-fsSL https://raw.githubusercontent.com/keepraw/keepraw-download/main/bootstrap.sh' ]]
     if [[ -f $sandbox/download-error ]]; then exit 22; fi
     cat "$sandbox/bootstrap.sh" ;;
@@ -85,7 +99,7 @@ chmod +x "$bin/mock"
 for cmd in apt-get dpkg systemctl ss curl runuser; do ln -s mock "$bin/$cmd"; done
 cat >"$sandbox/installer" <<'EOF'
 set -eu
-[[ $# == 0 && -t 0 && -d .git && $PWD == "$sandbox/opt/keepraw-download" && $mock_uid == 0 ]]
+[[ $* == "${expected_args:-}" && -t 0 && -d .git && $PWD == "$sandbox/opt/keepraw-download" && $mock_uid == 0 ]]
 echo install >>"$sandbox/calls"
 if [[ -f $sandbox/interrupt ]]; then echo keep >.env; exit 29; fi
 EOF
@@ -151,8 +165,15 @@ run_test 1 Caddy
 grep -Fxq 'late.example.com {}' "$sandbox/etc/caddy/Caddyfile"
 mv "$sandbox/etc/caddy" "$sandbox/late"
 rm "$sandbox/late-caddy"
-arch=arm64 run_test 0
-printf 'clone\nupdate\ninstall -y --no-remove --no-upgrade caddy\ninstall\n' | cmp - "$sandbox/calls"
+touch "$sandbox/bad-ops"
+run_test 1 校验
+[[ ! -e $sandbox/etc/caddy ]]
+rm "$sandbox/bad-ops"
+original=$pipeline
+pipeline="${pipeline%)} -s -- --user tester)"
+expected_args='--user tester' arch=arm64 run_test 0
+pipeline=$original
+printf 'clone\nops\ninstall\n' | cmp - "$sandbox/calls"
 run_test 1 upgrade.sh unchanged
 [[ ! -e $base/.env ]]
 mv "$base" "$sandbox/first"

@@ -91,24 +91,17 @@ install_packages() {
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-upgrade "$@"
 }
 
-# 只在本次新装且仍为发行版默认欢迎页时初始化。已有主机先走 check_caddy。
+# 仅全新主机交给 ops。固定代码和摘要，避免执行不完整或未审阅的脚本。
 initialize_caddy() {
-  local main=$caddy_dir/Caddyfile current
-  [[ ! -L $caddy_dir && -f $main && ! -L $main && ! -e $caddy_dir/sites && ! -L $caddy_dir/sites ]] ||
-    fail "请先按 keepraw/ops 核对 Caddy。"
-  current=$(sed '/^[[:space:]]*#/d' "$main" | tr -d '[:space:]')
-  [[ $current == ':80{root*/usr/share/caddyfile_server}' ]] ||
-    fail "Caddy 配置不是默认欢迎页，不会改写。"
-  mkdir -m 755 "$caddy_dir/sites"
-  cp -p -- "$main" "$main.before-keepraw-download"
-  printf 'import sites/*.caddy\n' | install -m 644 /dev/stdin "$main"
-  caddy validate --config "$main"
-  systemctl enable --now caddy
-  systemctl reload caddy
+  local revision=c12751acce5533af223ee26fe0ab863e3ead346e
+  local digest=24ba7100c2145dde8c391d36aa9099d68753763d451213c29552641c37b3d3a4
+  curl -qfsSL --proto '=https' "https://raw.githubusercontent.com/keepraw/ops/$revision/host/bootstrap.sh" -o "$stage/ops.sh"
+  printf '%s  %s\n' "$digest" "$stage/ops.sh" | sha256sum -c --status || fail "ops 初始化脚本校验失败。"
+  bash "$stage/ops.sh" --caddy-only
 }
 
 main() {
-  [[ $# == 0 ]] || fail "首次安装无需参数，请按 README.md 运行。"
+  [[ $# == 0 || ( $# == 2 && $1 == --user && -n $2 ) ]] || fail "用法：bash bootstrap.sh [--user 普通账号]"
   umask 022
   check_host
   if [[ ! -d $parent ]]; then mkdir -m 755 "$parent"; fi
@@ -140,7 +133,6 @@ main() {
   if (( init )); then
     [[ ! -e $caddy_dir && ! -L $caddy_dir ]] || fail "Caddy 配置已出现，请重新核对。"
     check_ports
-    install_packages caddy
     initialize_caddy
   fi
   check_caddy
@@ -152,7 +144,7 @@ main() {
   cp -a "$stage/project/." "$base/"
   cd -- "$base"
   echo "已准备 $base。首次配置中断可在该目录运行 bash install.sh，已有下载状态请运行 bash upgrade.sh。"
-  bash ./install.sh </dev/tty
+  bash ./install.sh "$@" </dev/tty
 }
 
 main "$@" </dev/null

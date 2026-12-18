@@ -263,7 +263,7 @@ validate_account() {
   [[ $uid != 0 && $uid != 65534 && $gid != 0 && $uid -ge ${minimum:-1} &&
      $(id -u "$run_user") == "$uid" && $(id -g "$run_user") == "$gid" ]] ||
     fail "请选择已有的普通账号，不能使用 root 或系统账号。"
-  [[ $run_home =~ ^/[a-zA-Z0-9_./-]+$ && -d $run_home && $(realpath -e -- "$run_home") == "$run_home" ]] ||
+  [[ $run_home != / && $run_home =~ ^/[a-zA-Z0-9_./-]+$ && -d $run_home && $(realpath -e -- "$run_home") == "$run_home" ]] ||
     fail "请核对运行账号的家目录。"
 }
 
@@ -280,6 +280,8 @@ read_account() {
   else
     # 旧版部署、Docker 迁移和恢复继续使用原属主与项目授权。
     [[ -z $rclone_mode || $rclone_mode == project ]] || fail "请核对 .env 中的 RUN_USER。"
+    [[ -O "$config" && -O data/downloads && -O "$config/rclone.conf" && ! -L "$config/rclone.conf" ]] ||
+      fail "无法确认旧实例账号和项目授权，请核对 .env、原单元及数据属主。"
     run_user=$(id -un)
     rclone_mode=project
   fi
@@ -363,6 +365,10 @@ project_rclone() {
 }
 
 list_remotes() {
+  if [[ $rclone_mode != local ]]; then
+    [[ $(project_rclone config file 2>/dev/null | tail -n 1) == "$rclone_file" ]] ||
+      fail "rclone 实际配置文件与服务设置不一致。"
+  fi
   remotes=$(project_rclone listremotes 2>/dev/null) || fail "无法启动 rclone 或读取所选配置。"
 }
 
@@ -434,6 +440,7 @@ configure_remote() {
     [[ -r $config/script.conf && -w $config && -w data/downloads ]] || fail "请检查配置和下载目录的权限。"
     read_remote
     check_remote
+    project_rclone lsd -- "$remote:" >/dev/null 2>&1 || fail "无法核实原远端授权，服务未切换。"
     return
   fi
   chmod 700 "$config" data/downloads
