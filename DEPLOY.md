@@ -82,7 +82,7 @@ mkdir -m 755 /opt/keepraw-download &&
 
 `.mcp/current` 指向已发布目录。构建失败不会切换链接。完成构建后，root 用 ACL 给 MCP 账号单独开放 `rpc.secret` 读取权限。启动入口清空继承环境，使用绝对路径加载本地 Node、[RPC 配置](mcp-env.mjs)及上游 `dist/index.js`。先用当前密钥请求 `aria2.getVersion`，失败时向 stderr 报错并退出，stdout 留给协议。MCP 不使用 Magpie 的 HOME、npm 缓存或登录 Shell 中设置的密钥。
 
-- 单独部署或更新用 `bash mcp.sh install [普通账号]`。显式指定的账号保存为 `MCP_USER`。旧 root 实例首次启用必须指定。构建脚本、账号、架构、密钥相同且关键文件可读时复用。强制重建用 `bash mcp.sh reinstall`。
+- 单独部署或更新用 `bash mcp.sh install [普通账号]`。显式指定的账号保存为 `MCP_USER`。旧 root 实例须先迁移。构建脚本、账号、架构、密钥相同且关键文件可读时复用。强制重建用 `bash mcp.sh reinstall`。
 - 先在 Magpie 断开服务器，再执行 `bash mcp.sh uninstall` 删除本项目的 MCP 文件并记录 `MCP_USER=-`。不会清理用户自己安装的 npm 包、缓存或 Magpie 配置。停用或换账号无法撤销已知密钥，撤权时应按下文轮换 RPC 密钥。
 
 ### 在 Magpie 中接入
@@ -122,13 +122,7 @@ Magpie 后台须在**同一主机、同一网络命名空间**，以获授权的
 
 ### 已有实例
 
-**已用 root 部署、Magpie 使用普通账号，只想解决 MCP 启动问题**，由 root 在备份后执行以下命令。将 `account` 设为实际的 Magpie 运行账号。只安装本地 MCP，无需重启下载服务或改动个人 Node。
-
-```bash
-cd /opt/keepraw-download && git pull --ff-only && bash mcp.sh install "$account"
-```
-
-再按上面的步骤替换 Magpie 的旧条目。旧 root 实例的 RPC 权限较高，只能授权给可信账号。建议按[切换运行账号](DEPLOY.md#切换运行账号)将下载服务迁移到普通账号。普通升级保留原账号与授权。
+旧 root 实例须先按[切换运行账号](#切换运行账号)迁移，再按上面的步骤替换 Magpie 的旧条目。迁移前不能通过新版脚本继续向旧 root 实例授予 MCP 权限。
 
 ### 更新、重装和卸载
 
@@ -190,7 +184,7 @@ bash migrate.sh keepraw-download-docker
 ```
 
 4. 核对 `.env`、`data/config/script.conf`、`aria2.session` 和下载文件。迁移只复制数据，保留下载进度、远端、域名、密码哈希和 RPC 密钥。会话中的 `/downloads` 目录转换为宿主机路径，旧版标准 BT 映射转换为 `BT_ENABLED=true`。镜像脚本、自定义 aria2.conf、rclone.env 和旧 WebUI 不会执行或导入。含自定义绝对路径、钩子或插件的任务需逐一核对，必要时手动重新添加。
-5. 运行 `bash upgrade.sh`，按下方验收。更早的 `/opt/aria2-onedrive`（顶层 config 和 downloads）与 `/opt/aria2-onedrive-oneclick`（data 子目录）也可在备份、停机、撤掉旧入口并准备好可读副本后，向 migrate.sh 传入对应目录名。
+5. 确认目标普通账号已授权，先执行 `bash migrate-user.sh "$account"`，再执行 `bash upgrade.sh`，按下方验收。更早的 `/opt/aria2-onedrive`（顶层 config 和 downloads）与 `/opt/aria2-onedrive-oneclick`（data 子目录）也可在备份、停机、撤掉旧入口并准备好可读副本后，向 migrate.sh 传入对应目录名。
 
 回退时先停止新任务，备份新产生的数据、刷新过的凭据和已上传文件清单，执行新版 `bash uninstall.sh`。把新目录移出原路径，确认无残留站点、服务或占用后，将原目录移回原位，由管理员按旧版说明恢复原站点和容器。不要同时启动两份下载队列。
 
@@ -218,7 +212,7 @@ done
 
 ## 升级
 
-仅用于原生版。等待上传完成并冷备份，记录原提交。root 安装的实例由 root 运行以下命令。旧原生实例没有 `RUN_USER` 时继续使用原属主和项目授权，不会自动把 root 的凭据交给普通账号。旧版**由普通账号持有仓库**的实例仍由原管理员操作，仅在已具有 sudo 权限时对管理脚本显式加 `KEEPRAW_LEGACY_SUDO=1` 前缀，沿用原来的升级和下线方式。该旧模式不自动安装 MCP，禁止用 root 执行普通账号可改写的脚本。
+仅用于原生版。等待上传完成并冷备份，记录原提交。root 安装的实例由 root 运行以下命令。旧 root 实例缺少 `RUN_USER` 时停止升级，不改在运行的进程。请先按下节迁移。新版核对两个数据子目录的 UID/GID、systemd 身份和主进程属主。旧版**由普通账号持有仓库**的实例仍由原管理员操作，仅在已具有 sudo 权限时对管理脚本显式加 `KEEPRAW_LEGACY_SUDO=1` 前缀，沿用原来的升级和下线方式。该旧模式不自动安装 MCP，禁止用 root 执行普通账号可改写的脚本。
 
 ```bash
 cd /opt/keepraw-download
@@ -241,7 +235,7 @@ cd /opt/keepraw-download &&
 
 若新账号的远端名不同，在账号后加远端名（不带冒号）。脚本核对停机状态和新授权，只转交下载目录副本、队列及目标设置，保留域名、密码哈希和 RPC 密钥。旧 `.env` 和整个 `data/` 留在打印的 root 私有 `.migration.XXXXXXXX` 目录，旧的 rclone 凭据不会转给新账号。核对目标路径、队列和 `MCP_USER` 后执行 `bash upgrade.sh`。完成上方验收和备份恢复确认后再处理旧副本。
 
-回退时先断开客户端、暂停任务并记录新上传情况，执行 `bash uninstall.sh`。把新 `.env` 和 `data/` 移入单独的空目录，保留新增数据。从记录的回退目录将原 `.env` 和 `data/` 移回项目，确认属主仍为 root，核对队列及远端后运行 `bash upgrade.sh`。不要把普通账号写过的配置改属主后交给 root 执行。
+回退时先断开客户端、暂停任务并记录新上传情况，执行 `bash uninstall.sh`。把新 `.env` 和 `data/` 移入单独的空目录，保留新增数据。从记录的回退目录将原 `.env` 和 `data/` 移回项目，确认属主仍为 root，恢复迁移前记录的旧版代码，核对队列及远端后用旧版运行 `bash upgrade.sh`。不要把普通账号写过的配置改属主后交给 root 执行。
 
 ## 备份
 
@@ -265,7 +259,7 @@ cd /opt/keepraw-download &&
 1. 用 root 准备原生依赖和符合规范的 Caddy，确认旧实例已停止，原普通账号、家目录及 MCP 账号均已就绪。
 2. 按“手动安装”将记录的版本克隆到空的 `/opt/keepraw-download`，不要执行首次安装脚本。
 3. 在项目目录用 root 运行 `tar --keep-old-files --no-same-owner -xpf 可信归档路径`，恢复 `.env` 和数据，检查权限与会话路径。归档解包后文件归 root，在任何普通账号可写入前，核对无链接、特殊文件及可疑钩子。`chmod 600 .env` 并执行 `chmod 700 data data/config data/downloads`。新版 `RUN_USER` 非空时，仅对可信的离线副本执行 `chown -R "$account": data/config data/downloads`（换成实际运行账号），不要改变项目和 `data` 父目录的属主。个人授权模式由该账号先恢复或重新配置原远端。
-4. 执行 `bash upgrade.sh` 安装和启动原生服务。
+4. 没有 RUN_USER 的旧 root 备份先按切换运行账号章节执行 `bash migrate-user.sh "$account"`。执行 `bash upgrade.sh` 安装和启动原生服务。
 5. 同一脚本会校验 RPC、重新生成站点、验证并重载 Caddy。确认服务运行账号、站点和回环监听。
 6. 将域名解析到新服务器，核对 HTTPS 登录、下载及上传结果后再恢复任务。
 

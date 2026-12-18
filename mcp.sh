@@ -117,6 +117,8 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     install|reinstall)
       [[ $# -le 2 ]] || fail "用法：bash mcp.sh install [普通账号]"
       check_managed
+      read_account
+      check_storage
       [[ -f $unit ]] || fail "请先完成下载服务部署。"
       ensure_dependencies mcp
       systemctl is-active --quiet "$project.service" && rpc aria2.getVersion >/dev/null ||
