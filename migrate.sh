@@ -79,4 +79,4 @@ if ! mv -nT "$stage/.env" .env || [[ -e $stage/.env ]]; then
   mv -T data "$stage/data" || fail "无法撤回 data/。旧目录完整，请先检查新目录再重试。"
   fail "无法写入 .env，已撤回数据副本，请检查目标后重试。"
 fi
-echo "已从 $source_dir 复制数据，尚未启动。请按 DEPLOY.md 核对 .env 和 data/config/script.conf，再运行 bash upgrade.sh。"
+echo "已从 $source_dir 复制数据，尚未启动。请按 DEPLOY.md 核对 .env 和 data/config/script.conf，再按切换运行账号步骤执行 migrate-user.sh，最后运行 bash upgrade.sh。"

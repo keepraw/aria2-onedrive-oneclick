@@ -11,7 +11,7 @@ mcp_directory() {
 remove_mcp() {
   mcp_directory
   if [[ -d .mcp ]]; then
-    rm -r -- .mcp </dev/null
+    rm -r --interactive=never -- .mcp
     echo "已移除项目的 MCP 和私有 Node。请在 Magpie 中断开并移除 aria2。"
   fi
 }
@@ -66,7 +66,7 @@ sync_mcp() (
     # 不删除已经发布的目录，包括信号刚好发生在切换链接之后的情形。
     cleanup_mcp() {
       if [[ -n $link ]]; then rm -f -- "$link"; fi
-      if [[ ! .mcp/current -ef $stage ]]; then rm -r -- "$stage" </dev/null; fi
+      if [[ ! .mcp/current -ef $stage ]]; then rm -r --interactive=never -- "$stage"; fi
     }
     trap cleanup_mcp EXIT
     setfacl -m "u:$run_user:--x" "$stage"
@@ -86,7 +86,7 @@ sync_mcp() (
     ln -s "${stage##*/}" "$link"
     mv -Tf "$link" .mcp/current
     trap - EXIT
-    if [[ -n $old ]]; then rm -r -- ".mcp/$old" </dev/null; fi
+    if [[ -n $old ]]; then rm -r --interactive=never -- ".mcp/$old"; fi
   fi
   if [[ $action != sync && $configured != "$run_user" ]]; then save_mcp_user "$run_user"; fi
   echo "Magpie 运行账号为 $run_user。请在资源库中粘贴以下 JSON，更新后重新连接。"
@@ -117,6 +117,8 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     install|reinstall)
       [[ $# -le 2 ]] || fail "用法：bash mcp.sh install [普通账号]"
       check_managed
+      read_account
+      check_storage
       [[ -f $unit ]] || fail "请先完成下载服务部署。"
       ensure_dependencies mcp
       systemctl is-active --quiet "$project.service" && rpc aria2.getVersion >/dev/null ||

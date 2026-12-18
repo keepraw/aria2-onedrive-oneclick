@@ -254,16 +254,16 @@ read_settings() {
 
 # 仅接受本机已存在的普通账号。家目录来自 passwd，不用安装者的 HOME。
 validate_account() {
-  local entry uid gid minimum=1
+  local entry name uid gid minimum=1
   [[ $run_user =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && $run_user != "$caddy_user" ]] ||
     fail "请输入已有的普通账号，不能使用 Caddy 账号。"
   entry=$(getent passwd "$run_user") || fail "找不到运行账号 $run_user。"
-  IFS=: read -r _ _ uid gid _ run_home _ <<<"$entry"
+  IFS=: read -r name _ uid gid _ run_home _ <<<"$entry"
   if [[ -r /etc/login.defs ]]; then minimum=$(awk '$1=="UID_MIN" {print $2; exit}' /etc/login.defs); fi
-  [[ $uid != 0 && $uid != 65534 && $gid != 0 && $uid -ge ${minimum:-1} &&
+  [[ $name == "$run_user" && $uid != 0 && $uid != 65534 && $gid != 0 && $uid -ge ${minimum:-1} &&
      $(id -u "$run_user") == "$uid" && $(id -g "$run_user") == "$gid" ]] ||
     fail "请选择已有的普通账号，不能使用 root 或系统账号。"
-  [[ $run_home =~ ^/[a-zA-Z0-9_./-]+$ && -d $run_home && $(realpath -e -- "$run_home") == "$run_home" ]] ||
+  [[ $run_home != / && $run_home =~ ^/[a-zA-Z0-9_./-]+$ && -d $run_home && $(stat -c %u "$run_home") == "$uid" && $(realpath -e -- "$run_home") == "$run_home" ]] ||
     fail "请核对运行账号的家目录。"
 }
 
@@ -278,8 +278,13 @@ read_account() {
     rclone_mode=${rclone_mode:-user}
     [[ $rclone_mode == user || $rclone_mode == project ]] || fail "RCLONE_MODE 应为 user 或 project。"
   else
-    # 旧版部署、Docker 迁移和恢复继续使用原属主与项目授权。
+    # 不把安装者身份当作新服务的运行身份。仅允许读取已下线的旧数据。
+    if (( EUID == 0 )) && [[ ${1:-} != legacy ]]; then
+      fail "旧 root 部署未迁移，不会启动或升级。请先停机备份，按 DEPLOY.md 执行 migrate-user.sh。"
+    fi
     [[ -z $rclone_mode || $rclone_mode == project ]] || fail "请核对 .env 中的 RUN_USER。"
+    [[ -O "$config" && -O data/downloads && -O "$config/rclone.conf" && ! -L "$config/rclone.conf" ]] ||
+      fail "无法确认旧实例账号和项目授权，请核对 .env、原单元及数据属主。"
     run_user=$(id -un)
     rclone_mode=project
   fi
@@ -299,7 +304,7 @@ check_storage() {
   local path
   [[ -O data && ! -L data && -d data ]] || fail "请检查 data 的属主。"
   for path in "$config" data/downloads; do
-    [[ -d $path && ! -L $path && $(stat -c %u "$path") == "$(id -u "$run_user")" ]] ||
+    [[ -d $path && ! -L $path && $(stat -c %u:%g "$path") == "$(id -u "$run_user"):$(id -g "$run_user")" ]] ||
       fail "$path 属主与运行账号不一致，请按 DEPLOY.md 核对数据。"
   done
   if [[ $run_user != "$(id -un)" ]]; then
@@ -363,6 +368,10 @@ project_rclone() {
 }
 
 list_remotes() {
+  if [[ $rclone_mode != local ]]; then
+    [[ $(project_rclone config file 2>/dev/null | tail -n 1) == "$rclone_file" ]] ||
+      fail "rclone 实际配置文件与服务设置不一致。"
+  fi
   remotes=$(project_rclone listremotes 2>/dev/null) || fail "无法启动 rclone 或读取所选配置。"
 }
 
@@ -434,6 +443,7 @@ configure_remote() {
     [[ -r $config/script.conf && -w $config && -w data/downloads ]] || fail "请检查配置和下载目录的权限。"
     read_remote
     check_remote
+    project_rclone lsd -- "$remote:" >/dev/null 2>&1 || fail "无法核实原远端授权，服务未切换。"
     return
   fi
   chmod 700 "$config" data/downloads
@@ -638,6 +648,10 @@ install_service() {
   admin systemctl daemon-reload
   [[ $(systemctl show -p User --value "$project.service") == "$run_user" ]] ||
     fail "systemd 加载的账号不匹配，请检查服务覆盖配置。"
+  local group
+  group=$(systemctl show -p Group --value "$project.service")
+  [[ -z $group || $group == "$(id -gn "$run_user")" || $group == "$(id -g "$run_user")" ]] ||
+    fail "systemd 主组不匹配，请检查服务覆盖配置。"
   admin systemctl enable "$project.service"
   admin systemctl restart "$project.service"
 }
@@ -681,9 +695,12 @@ start_project() (
     if [[ ! -f $unit ]]; then fresh=1; fi
     install_service
   fi
-  local ready=0
+  local ready=0 pid
   for _ in {1..30}; do
     if systemctl is-active --quiet "$project.service" && rpc aria2.getVersion >/dev/null; then
+      pid=$(systemctl show -p MainPID --value "$project.service")
+      [[ $pid =~ ^[1-9][0-9]*$ && $(stat -c %u:%g "/proc/$pid") == "$(id -u "$run_user"):$(id -g "$run_user")" ]] ||
+        fail "实际运行身份不符，请核对服务并停止异常实例。"
       ready=1
       break
     fi

@@ -13,10 +13,10 @@ check_data_paths
   fail "数据不完整或为旧版配置，请先按 DEPLOY.md 安装、迁移或恢复。"
 read_settings
 check_managed
+read_account "$@"
 ensure_dependencies
 chmod 600 .env
 read_webui "${1:-}"
-read_account "$@"
 check_storage
 remote_as_user check "$rclone_mode"
 start_project "${1:-}"
